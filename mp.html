@@ -53,7 +53,14 @@
 <div id="debug"></div>
 
 <script type="module">
-import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+let HandLandmarker, FilesetResolver, libError = '';
+try {
+  ({ HandLandmarker, FilesetResolver } =
+    await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs"));
+} catch (e) {
+  libError = 'Library load wenne naha: ' + (e.message || e);
+  document.getElementById('status').textContent = libError;
+}
 
 const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
 const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
@@ -187,6 +194,7 @@ async function createLandmarker(delegate) {
 }
 
 startBtn.onclick = async () => {
+  if (!HandLandmarker) { statusEl.textContent = libError || 'Library eka load wela naha'; return; }
   try {
     startBtn.disabled = true;
     statusEl.textContent = 'Camera open karanawa...';
@@ -285,6 +293,7 @@ function draw(res) {
 }
 
 setMode('fingers');
+if (!libError) statusEl.textContent = 'Ready (v2). Start button eka thiyanna';
 </script>
 </body>
 </html>
