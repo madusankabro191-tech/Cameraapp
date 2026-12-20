@@ -1,0 +1,203 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Gesture Volume</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/hand-pose-detection@2.0.1/dist/hand-pose-detection.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 16px 0 8px; }
+  #status { font-size: .9rem; opacity: .8; min-height: 1.2em; }
+  #vol { font-size: 2.2rem; font-weight: 700; color: #4fff8c; margin: 6px 0; }
+  #bar { width: 80%; max-width: 400px; height: 14px; background: #333; border-radius: 7px; margin: 0 auto 8px; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: #4fff8c; }
+  button, label.btn { display: inline-block; margin: 5px 4px; padding: 9px 16px; font-size: .95rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  label.btn { background: #6b5bff; }
+  #file { display: none; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 8px auto 0; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #hint { font-size: .8rem; opacity: .6; margin: 8px 12px; }
+</style>
+</head>
+<body>
+<h1>Gesture Volume 🔊</h1>
+<div id="status">Start button eka thiyanna</div>
+<div id="vol">Volume: 50%</div>
+<div id="bar"><div id="fill"></div></div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<div>
+  <label class="btn" for="file">🎵 Song ekak select karanna</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="play" disabled>▶ Play</button>
+  <button id="tone">Test tone</button>
+</div>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+<div id="hint">Thumb eka saha index agiliya ekatu karala (pinch) = volume 0. Athara gap eka wadi karanna = volume wadi wenawa.</div>
+<div id="debug" style="font: 12px monospace; opacity:.5;"></div>
+
+<script>
+// Tune these if the range feels off (ratio = thumb-index gap / palm length)
+const MIN_R = 0.15;  // pinched  -> 0%
+const MAX_R = 1.10;  // spread   -> 100%
+
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const statusEl = $('status'), volEl = $('vol'), fillEl = $('fill'), debugEl = $('debug');
+const startBtn = $('start'), switchBtn = $('switch'), playBtn = $('play'), toneBtn = $('tone'), fileInput = $('file');
+
+let detector = null, stream = null, facing = 'user', running = false;
+let volume = 0.5, smooth = 0.5;
+
+// ---------- Audio ----------
+const audioEl = new Audio();
+audioEl.loop = true;
+let audioCtx = null, gain = null, osc = null;
+
+function ensureAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  gain = audioCtx.createGain();
+  gain.gain.value = smooth;
+  gain.connect(audioCtx.destination);
+  audioCtx.createMediaElementSource(audioEl).connect(gain);
+}
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files[0];
+  if (!f) return;
+  audioEl.src = URL.createObjectURL(f);
+  playBtn.disabled = false;
+  playBtn.textContent = '▶ Play';
+  statusEl.textContent = 'Song: ' + f.name;
+});
+playBtn.addEventListener('click', async () => {
+  ensureAudio();
+  await audioCtx.resume();
+  if (audioEl.paused) { await audioEl.play(); playBtn.textContent = '⏸ Pause'; }
+  else { audioEl.pause(); playBtn.textContent = '▶ Play'; }
+});
+toneBtn.addEventListener('click', async () => {
+  ensureAudio();
+  await audioCtx.resume();
+  if (osc) { osc.stop(); osc = null; toneBtn.textContent = 'Test tone'; return; }
+  osc = audioCtx.createOscillator();
+  osc.type = 'sine';
+  osc.frequency.value = 440;
+  osc.connect(gain);
+  osc.start();
+  toneBtn.textContent = 'Stop tone';
+});
+function applyVolume(v) {
+  if (gain) gain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.05);
+  const pct = Math.round(v * 100);
+  volEl.textContent = 'Volume: ' + pct + '%';
+  fillEl.style.width = pct + '%';
+}
+
+// ---------- Camera ----------
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+}
+
+async function start() {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!detector) {
+      statusEl.textContent = 'Model eka load wenawa... (tikak wela yanawa)';
+      await tf.setBackend('webgl');
+      await tf.ready();
+      detector = await handPoseDetection.createDetector(
+        handPoseDetection.SupportedModels.MediaPipeHands,
+        { runtime: 'tfjs', modelType: 'lite', maxHands: 1 }
+      );
+    }
+    statusEl.textContent = 'Atha camera ekata pennanna ✋ (pinch karala volume maru karanna)';
+    switchBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+    startBtn.disabled = false;
+  }
+}
+
+async function switchCamera() {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+}
+
+const d2 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+async function loop() {
+  if (video.readyState >= 2 && video.videoWidth > 0) {
+    let hands = [];
+    try {
+      hands = await detector.estimateHands(video, { flipHorizontal: false });
+    } catch (e) {
+      statusEl.textContent = 'Detect error: ' + (e.message || e);
+      await new Promise(r => setTimeout(r, 500));
+    }
+    const W = canvas.width;
+    const fx = x => facing === 'user' ? W - x : x;
+    ctx.clearRect(0, 0, W, canvas.height);
+
+    if (hands.length) {
+      const k = hands[0].keypoints;
+      const palm = d2(k[0], k[9]) || 1;
+      const ratio = d2(k[4], k[8]) / palm;
+      volume = Math.max(0, Math.min(1, (ratio - MIN_R) / (MAX_R - MIN_R)));
+      smooth += (volume - smooth) * 0.35;
+      applyVolume(smooth);
+      debugEl.textContent = 'ratio: ' + ratio.toFixed(2);
+
+      // draw thumb tip -> index tip line
+      ctx.strokeStyle = '#4fff8c';
+      ctx.lineWidth = 4;
+      ctx.beginPath();
+      ctx.moveTo(fx(k[4].x), k[4].y);
+      ctx.lineTo(fx(k[8].x), k[8].y);
+      ctx.stroke();
+      ctx.fillStyle = '#ff4f6a';
+      [4, 8].forEach(i => {
+        ctx.beginPath();
+        ctx.arc(fx(k[i].x), k[i].y, 8, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    } else {
+      debugEl.textContent = 'Atha hamba wenne naha';
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+startBtn.addEventListener('click', start);
+switchBtn.addEventListener('click', switchCamera);
+applyVolume(smooth);
+</script>
+</body>
+</html>
