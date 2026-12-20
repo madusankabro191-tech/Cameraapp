@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Teach Your Camera</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/knn-classifier@1.2.6/dist/knn-classifier.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; padding-bottom: 40px; }
+  h1 { font-size: 1.2rem; margin: 14px 0 6px; }
+  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; padding: 0 10px; }
+  #result { font-size: 2.1rem; font-weight: 700; color: #4fff8c; min-height: 2.6rem; margin: 6px 0; }
+  button { margin: 4px; padding: 9px 14px; font-size: .92rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; touch-action: manipulation; }
+  button:disabled { opacity: .4; }
+  button.sec { background: #444; }
+  button.danger { background: #a33; }
+  #wrap { width: 100%; max-width: 480px; margin: 6px auto 0; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  #addRow { margin: 10px 0 4px; }
+  #newName { padding: 9px; font-size: .95rem; border-radius: 8px; border: 1px solid #444; background: #222; color: #eee; width: 45%; max-width: 200px; }
+  #classes { width: 92%; max-width: 480px; margin: 8px auto; text-align: left; }
+  .card { background: #1c1c1c; border-radius: 10px; padding: 10px; margin: 8px 0; }
+  .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+  .count { font-weight: 400; opacity: .7; font-size: .85rem; }
+  .track { height: 10px; background: #333; border-radius: 5px; overflow: hidden; margin: 6px 0; }
+  .fill { height: 100%; width: 0; background: #4f8cff; }
+  .fill.top { background: #4fff8c; }
+  .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #hint { font-size: .8rem; opacity: .6; margin: 8px 14px; }
+</style>
+</head>
+<body>
+<h1>Teach Your Camera 🧠</h1>
+<div id="status">Start button eka thiyanna</div>
+<div id="result"></div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" class="sec" disabled>Switch Camera</button>
+</div>
+<div id="wrap"><video id="video" autoplay playsinline muted></video></div>
+
+<div id="addRow">
+  <input id="newName" placeholder="Class name (ex: Pen)">
+  <button id="addClass" disabled>+ Add class</button>
+</div>
+<div id="classes"></div>
+<div>
+  <button id="save" class="sec" disabled>💾 Save</button>
+  <button id="load" class="sec" disabled>📂 Load</button>
+  <button id="reset" class="danger" disabled>Reset all</button>
+</div>
+<div id="hint">Class ekak hadala, object eka camera ekata pennala <b>➕ Hold to record</b> button eka <b>thiyagena</b> inna (sample godak ganna). Class 2k hari wadi karala samples dunnama automatically ona dewal nama kiyanawa. Object eka angles walin, light maru karala sample gannna.</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), statusEl = $('status'), resultEl = $('result'), classesEl = $('classes');
+const startBtn = $('start'), switchBtn = $('switch'), addBtn = $('addClass'), nameEl = $('newName');
+const saveBtn = $('save'), loadBtn = $('load'), resetBtn = $('reset');
+
+const classifier = knnClassifier.create();
+let net = null, stream = null, facing = 'user', running = false;
+let labels = [];            // class names in display order
+let counts = {};            // samples per class
+let ui = {};                // name -> {count, fill, pct}
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+}
+
+// ---------- UI ----------
+function renderClasses() {
+  classesEl.innerHTML = '';
+  ui = {};
+  labels.forEach(name => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<div class="head"><span class="nm"></span><span class="count"></span></div>' +
+      '<div class="track"><div class="fill"></div></div>' +
+      '<div><button class="hold">➕ Hold to record</button>' +
+      '<button class="sec clr">Clear samples</button>' +
+      '<button class="danger del">🗑 Delete</button></div>';
+    card.querySelector('.nm').textContent = name;
+    ui[name] = { count: card.querySelector('.count'), fill: card.querySelector('.fill') };
+    ui[name].count.textContent = (counts[name] || 0) + ' samples';
+
+    const hold = card.querySelector('.hold');
+    let timer = null;
+    const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+    hold.addEventListener('pointerdown', e => {
+      e.preventDefault();
+      if (!net) { statusEl.textContent = 'Mulin Start Camera press karanna'; return; }
+      addSample(name);
+      timer = setInterval(() => addSample(name), 120);
+    });
+    ['pointerup', 'pointerleave', 'pointercancel'].forEach(ev => hold.addEventListener(ev, stop));
+    hold.addEventListener('contextmenu', e => e.preventDefault());
+
+    card.querySelector('.clr').onclick = () => clearClass(name, false);
+    card.querySelector('.del').onclick = () => clearClass(name, true);
+    classesEl.appendChild(card);
+  });
+}
+
+function addSample(name) {
+  if (!net || video.readyState < 2) return;
+  const emb = tf.tidy(() => net.infer(video, true));
+  classifier.addExample(emb, name);
+  emb.dispose();
+  counts[name] = (counts[name] || 0) + 1;
+  if (ui[name]) ui[name].count.textContent = counts[name] + ' samples';
+}
+
+function clearClass(name, remove) {
+  try { classifier.clearClass(name); } catch (e) {}
+  counts[name] = 0;
+  if (remove) { labels = labels.filter(l => l !== name); delete counts[name]; renderClasses(); }
+  else if (ui[name]) ui[name].count.textContent = '0 samples';
+}
+
+addBtn.onclick = () => {
+  const n = nameEl.value.trim();
+  if (!n) return;
+  if (labels.includes(n)) { statusEl.textContent = 'E nama thiyenawa already'; return; }
+  labels.push(n); counts[n] = 0;
+  nameEl.value = '';
+  renderClasses();
+};
+
+// ---------- Start ----------
+startBtn.onclick = async () => {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    statusEl.textContent = 'Model eka load wenawa (tikak welawa yanawa)...';
+    net = await mobilenet.load({ version: 1, alpha: 1.0 });
+    statusEl.textContent = 'Wada! Class ekak add karala samples gannna';
+    switchBtn.disabled = false; addBtn.disabled = false;
+    saveBtn.disabled = false; loadBtn.disabled = false; resetBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+    startBtn.disabled = false;
+  }
+};
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+
+// ---------- Predict ----------
+async function loop() {
+  const withSamples = labels.filter(l => (counts[l] || 0) > 0);
+  if (video.readyState >= 2 && withSamples.length >= 2) {
+    try {
+      const emb = tf.tidy(() => net.infer(video, true));
+      const res = await classifier.predictClass(emb, 10);
+      emb.dispose();
+      labels.forEach(l => {
+        const p = res.confidences[l] || 0;
+        if (ui[l]) {
+          ui[l].fill.style.width = Math.round(p * 100) + '%';
+          ui[l].fill.classList.toggle('top', l === res.label);
+        }
+      });
+      const conf = res.confidences[res.label] || 0;
+      resultEl.textContent = conf > 0.6 ? res.label + ' (' + Math.round(conf * 100) + '%)' : '...';
+    } catch (e) {
+      statusEl.textContent = 'Predict error: ' + (e.message || e);
+      await new Promise(r => setTimeout(r, 500));
+    }
+  } else if (withSamples.length < 2) {
+    resultEl.textContent = '';
+  }
+  requestAnimationFrame(loop);
+}
+
+// ---------- Save / Load ----------
+saveBtn.onclick = () => {
+  try {
+    const ds = classifier.getClassifierDataset();
+    const out = {};
+    for (const name of Object.keys(ds)) {
+      const t = ds[name];
+      out[name] = { shape: t.shape, data: Array.from(t.dataSync()).map(v => +v.toFixed(3)) };
+    }
+    localStorage.setItem('knnData', JSON.stringify(out));
+    statusEl.textContent = 'Saved ✅ (' + Object.keys(out).length + ' classes)';
+  } catch (e) {
+    statusEl.textContent = 'Save wenne naha: ' + (e.message || e) + ' (samples adu karanna)';
+  }
+};
+loadBtn.onclick = () => {
+  try {
+    const raw = localStorage.getItem('knnData');
+    if (!raw) { statusEl.textContent = 'Save karapu data naha'; return; }
+    const obj = JSON.parse(raw);
+    const ds = {};
+    labels = []; counts = {};
+    for (const name of Object.keys(obj)) {
+      ds[name] = tf.tensor2d(obj[name].data, obj[name].shape);
+      labels.push(name);
+      counts[name] = obj[name].shape[0];
+    }
+    classifier.clearAllClasses();
+    classifier.setClassifierDataset(ds);
+    renderClasses();
+    statusEl.textContent = 'Loaded ✅ (' + labels.length + ' classes)';
+  } catch (e) {
+    statusEl.textContent = 'Load error: ' + (e.message || e);
+  }
+};
+resetBtn.onclick = () => {
+  classifier.clearAllClasses();
+  labels = []; counts = {};
+  renderClasses();
+  resultEl.textContent = '';
+  statusEl.textContent = 'Reset una';
+};
+</script>
+</body>
+</html>
