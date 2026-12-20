@@ -1,0 +1,181 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Finger Counter</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/hand-pose-detection@2.0.1/dist/hand-pose-detection.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 16px 0 8px; }
+  #status { font-size: .9rem; opacity: .8; }
+  #count { font-size: 2.4rem; font-weight: 700; color: #4fff8c; min-height: 3rem; }
+  #detail { font-size: .95rem; min-height: 1.4rem; margin-bottom: 4px; }
+  button { margin: 8px 6px; padding: 10px 20px; font-size: 1rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 0 auto; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<h1>Finger Counter</h1>
+<div id="status">Start button eka thiyanna</div>
+<div id="count"></div>
+<div id="detail"></div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const countEl = document.getElementById('count');
+const detailEl = document.getElementById('detail');
+const startBtn = document.getElementById('start');
+const switchBtn = document.getElementById('switch');
+
+let detector = null;
+let stream = null;
+let facing = 'user';
+let running = false;
+
+const BONES = [
+  [0,1],[1,2],[2,3],[3,4],
+  [0,5],[5,6],[6,7],[7,8],
+  [5,9],[9,10],[10,11],[11,12],
+  [9,13],[13,14],[14,15],[15,16],
+  [13,17],[0,17],[17,18],[18,19],[19,20]
+];
+const FINGERS = [
+  { name: 'Index',  pip: 6,  tip: 8 },
+  { name: 'Middle', pip: 10, tip: 12 },
+  { name: 'Ring',   pip: 14, tip: 16 },
+  { name: 'Pinky',  pip: 18, tip: 20 }
+];
+
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+
+// Returns list of extended finger names for one hand
+function extendedFingers(k) {
+  const up = [];
+  // Thumb: tip must be far from the palm (index base & pinky base)
+  if (dist(k[4], k[17]) > dist(k[3], k[17]) * 1.02 &&
+      dist(k[4], k[5]) > dist(k[2], k[5]) * 1.05) up.push('Thumb');
+  // Other fingers: tip farther from wrist than the middle joint
+  for (const f of FINGERS) {
+    if (dist(k[f.tip], k[0]) > dist(k[f.pip], k[0]) * 1.05) up.push(f.name);
+  }
+  return up;
+}
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+}
+
+async function start() {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!detector) {
+      statusEl.textContent = 'Model eka load wenawa... (tikak wela yanawa)';
+      await tf.setBackend('webgl');
+      await tf.ready();
+      detector = await handPoseDetection.createDetector(
+        handPoseDetection.SupportedModels.MediaPipeHands,
+        { runtime: 'tfjs', modelType: 'lite', maxHands: 2 }
+      );
+    }
+    statusEl.textContent = 'Atha camera ekata pennanna ✋';
+    switchBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+    startBtn.disabled = false;
+  }
+}
+
+async function switchCamera() {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try {
+    await openCamera();
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+    facing = facing === 'user' ? 'environment' : 'user';
+  }
+  switchBtn.disabled = false;
+}
+
+async function loop() {
+  if (video.readyState >= 2 && video.videoWidth > 0) {
+    let hands = [];
+    try { hands = await detector.estimateHands(video, { flipHorizontal: false }); } catch (e) {}
+    const W = canvas.width;
+    const mirror = facing === 'user';
+    const fx = x => mirror ? W - x : x;
+    ctx.clearRect(0, 0, W, canvas.height);
+
+    let total = 0;
+    const lines = [];
+    hands.forEach((h, i) => {
+      const k = h.keypoints;
+      const up = extendedFingers(k);
+      total += up.length;
+      lines.push('Hand ' + (i + 1) + ': ' + (up.length ? up.join(', ') : 'closed fist'));
+
+      ctx.strokeStyle = '#4fff8c';
+      ctx.lineWidth = 3;
+      for (const [a, b] of BONES) {
+        ctx.beginPath();
+        ctx.moveTo(fx(k[a].x), k[a].y);
+        ctx.lineTo(fx(k[b].x), k[b].y);
+        ctx.stroke();
+      }
+      ctx.fillStyle = '#ff4f6a';
+      k.forEach(p => {
+        ctx.beginPath();
+        ctx.arc(fx(p.x), p.y, 4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+      // big number near the wrist
+      ctx.font = 'bold 40px system-ui';
+      ctx.lineWidth = 5;
+      ctx.strokeStyle = '#000';
+      ctx.strokeText(String(up.length), fx(k[0].x) - 10, k[0].y + 44);
+      ctx.fillStyle = '#4fff8c';
+      ctx.fillText(String(up.length), fx(k[0].x) - 10, k[0].y + 44);
+    });
+
+    countEl.textContent = hands.length ? 'Agili: ' + total : '';
+    detailEl.textContent = hands.length ? lines.join('  |  ') : 'Atha hamba wenne naha';
+  }
+  requestAnimationFrame(loop);
+}
+
+startBtn.addEventListener('click', start);
+switchBtn.addEventListener('click', switchCamera);
+</script>
+</body>
+</html>
