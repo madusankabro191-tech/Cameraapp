@@ -26,6 +26,7 @@
 <div id="status">Start button eka thiyanna</div>
 <div id="count"></div>
 <div id="detail"></div>
+<div id="debug" style="font: 12px monospace; opacity:.6; white-space: pre-line; min-height: 1.2em;"></div>
 <div>
   <button id="start">Start Camera</button>
   <button id="switch" disabled>Switch Camera</button>
@@ -42,6 +43,7 @@ const ctx = canvas.getContext('2d');
 const statusEl = document.getElementById('status');
 const countEl = document.getElementById('count');
 const detailEl = document.getElementById('detail');
+const debugEl = document.getElementById('debug');
 const startBtn = document.getElementById('start');
 const switchBtn = document.getElementById('switch');
 
@@ -67,17 +69,45 @@ const FINGERS = [
 
 const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
 
-// Returns list of extended finger names for one hand
-function extendedFingers(k) {
+const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+// angle at point b (degrees) formed by a-b-c
+function angle(a, b, c) {
+  const v1 = [a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0)];
+  const v2 = [c.x - b.x, c.y - b.y, (c.z || 0) - (b.z || 0)];
+  const dot = v1[0]*v2[0] + v1[1]*v2[1] + v1[2]*v2[2];
+  const m = Math.hypot(...v1) * Math.hypot(...v2);
+  if (!m) return 0;
+  return Math.acos(Math.max(-1, Math.min(1, dot / m))) * 180 / Math.PI;
+}
+
+// Returns extended finger names for one hand (uses 3D points if available)
+function extendedFingers(h) {
+  const has3D = h.keypoints3D && h.keypoints3D.length === 21 &&
+                h.keypoints3D.every(p => Number.isFinite(p.x) && Number.isFinite(p.z));
+  const k = has3D ? h.keypoints3D : h.keypoints;
   const up = [];
-  // Thumb: tip must be far from the palm (index base & pinky base)
-  if (dist(k[4], k[17]) > dist(k[3], k[17]) * 1.02 &&
-      dist(k[4], k[5]) > dist(k[2], k[5]) * 1.05) up.push('Thumb');
-  // Other fingers: tip farther from wrist than the middle joint
-  for (const f of FINGERS) {
-    if (dist(k[f.tip], k[0]) > dist(k[f.pip], k[0]) * 1.05) up.push(f.name);
+  const info = [];
+
+  // Thumb: straight at its joint AND tip far from the pinky side of the palm
+  const thumbAng = angle(k[2], k[3], k[4]);
+  const thumbOut = d3(k[4], k[17]) / (d3(k[5], k[17]) || 1);
+  if (thumbAng > 140 && thumbOut > 1.1) up.push('Thumb');
+  info.push('T:' + Math.round(thumbAng) + '/' + thumbOut.toFixed(1));
+
+  // Other fingers: straight at the middle joint (PIP) and tip beyond it from the wrist
+  const defs = [
+    { name: 'Index',  mcp: 5,  pip: 6,  tip: 8,  s: 'I' },
+    { name: 'Middle', mcp: 9,  pip: 10, tip: 12, s: 'M' },
+    { name: 'Ring',   mcp: 13, pip: 14, tip: 16, s: 'R' },
+    { name: 'Pinky',  mcp: 17, pip: 18, tip: 20, s: 'P' }
+  ];
+  for (const f of defs) {
+    const a = angle(k[f.mcp], k[f.pip], k[f.tip]);
+    const farther = d3(k[f.tip], k[0]) > d3(k[f.pip], k[0]);
+    if (a > 140 && farther) up.push(f.name);
+    info.push(f.s + ':' + Math.round(a));
   }
-  return up;
+  return { up, dbg: info.join(' '), src: has3D ? '3D' : '2D' };
 }
 
 async function openCamera() {
@@ -147,9 +177,12 @@ async function loop() {
 
     let total = 0;
     const lines = [];
+    const dbgLines = [];
     hands.forEach((h, i) => {
       const k = h.keypoints;
-      const up = extendedFingers(k);
+      const res = extendedFingers(h);
+      const up = res.up;
+      dbgLines.push('Hand ' + (i + 1) + ' [' + res.src + '] ' + res.dbg);
       total += up.length;
       lines.push('Hand ' + (i + 1) + ': ' + (up.length ? up.join(', ') : 'closed fist'));
 
@@ -176,6 +209,7 @@ async function loop() {
       ctx.fillText(String(up.length), fx(k[0].x) - 10, k[0].y + 44);
     });
 
+    debugEl.textContent = dbgLines.join('\n');
     countEl.textContent = hands.length ? 'Agili: ' + total : '';
     detailEl.textContent = hands.length
       ? lines.join('  |  ')
