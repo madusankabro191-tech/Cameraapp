@@ -1,0 +1,290 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MediaPipe Hands</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 14px 0 6px; }
+  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; padding: 0 10px; }
+  #big { font-size: 2.2rem; font-weight: 700; color: #4fff8c; min-height: 2.8rem; }
+  #detail { font-size: .9rem; min-height: 1.3em; }
+  #bar { width: 80%; max-width: 400px; height: 14px; background: #333; border-radius: 7px; margin: 0 auto 6px; overflow: hidden; display: none; }
+  #fill { height: 100%; width: 0; background: #4fff8c; }
+  button, label.btn { display: inline-block; margin: 4px; padding: 9px 16px; font-size: .95rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  .tab { background: #333; }
+  .tab.active { background: #4f8cff; }
+  label.btn { background: #6b5bff; }
+  #file { display: none; }
+  #audio { display: none; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 8px auto 0; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #debug { font: 12px monospace; opacity: .5; white-space: pre-line; min-height: 1.2em; margin: 6px; }
+</style>
+</head>
+<body>
+<h1>MediaPipe Hands ✋</h1>
+<div>
+  <button class="tab active" id="tabFingers">🖐 Finger Count</button>
+  <button class="tab" id="tabVolume">🔊 Volume</button>
+</div>
+<div id="status">Start button eka thiyanna</div>
+<div id="big"></div>
+<div id="bar"><div id="fill"></div></div>
+<div id="detail"></div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<div id="audio">
+  <label class="btn" for="file">🎵 Song select</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="play" disabled>▶ Play</button>
+  <button id="tone">Test tone</button>
+</div>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+<div id="debug"></div>
+
+<script type="module">
+import { HandLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs";
+
+const WASM  = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm";
+const MODEL = "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task";
+
+// Volume range tuning: ratio = thumb-index gap / palm length
+const MIN_R = 0.15;  // pinched -> 0%
+const MAX_R = 1.10;  // spread  -> 100%
+
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const statusEl = $('status'), bigEl = $('big'), detailEl = $('detail'), debugEl = $('debug');
+const barEl = $('bar'), fillEl = $('fill'), audioBox = $('audio');
+const startBtn = $('start'), switchBtn = $('switch'), playBtn = $('play'), toneBtn = $('tone'), fileInput = $('file');
+const tabF = $('tabFingers'), tabV = $('tabVolume');
+
+let landmarker = null, stream = null, facing = 'user', running = false;
+let mode = 'fingers', lastT = -1, smooth = 0.5;
+
+const BONES = [[0,1],[1,2],[2,3],[3,4],[0,5],[5,6],[6,7],[7,8],[5,9],[9,10],[10,11],[11,12],
+               [9,13],[13,14],[14,15],[15,16],[13,17],[0,17],[17,18],[18,19],[19,20]];
+
+// ---------- Mode tabs ----------
+function setMode(m) {
+  mode = m;
+  tabF.classList.toggle('active', m === 'fingers');
+  tabV.classList.toggle('active', m === 'volume');
+  audioBox.style.display = m === 'volume' ? 'block' : 'none';
+  barEl.style.display = m === 'volume' ? 'block' : 'none';
+  bigEl.textContent = m === 'volume' ? 'Volume: ' + Math.round(smooth * 100) + '%' : '';
+  detailEl.textContent = '';
+}
+tabF.onclick = () => setMode('fingers');
+tabV.onclick = () => setMode('volume');
+
+// ---------- Audio ----------
+const audioEl = new Audio();
+audioEl.loop = true;
+let audioCtx = null, gain = null, osc = null;
+function ensureAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  gain = audioCtx.createGain();
+  gain.gain.value = smooth;
+  gain.connect(audioCtx.destination);
+  audioCtx.createMediaElementSource(audioEl).connect(gain);
+}
+fileInput.onchange = () => {
+  const f = fileInput.files[0];
+  if (!f) return;
+  audioEl.src = URL.createObjectURL(f);
+  playBtn.disabled = false;
+  playBtn.textContent = '▶ Play';
+  statusEl.textContent = 'Song: ' + f.name;
+};
+playBtn.onclick = async () => {
+  ensureAudio(); await audioCtx.resume();
+  if (audioEl.paused) { await audioEl.play(); playBtn.textContent = '⏸ Pause'; }
+  else { audioEl.pause(); playBtn.textContent = '▶ Play'; }
+};
+toneBtn.onclick = async () => {
+  ensureAudio(); await audioCtx.resume();
+  if (osc) { osc.stop(); osc = null; toneBtn.textContent = 'Test tone'; return; }
+  osc = audioCtx.createOscillator();
+  osc.type = 'sine'; osc.frequency.value = 440;
+  osc.connect(gain); osc.start();
+  toneBtn.textContent = 'Stop tone';
+};
+function applyVolume(v) {
+  if (gain) gain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.05);
+  const pct = Math.round(v * 100);
+  bigEl.textContent = 'Volume: ' + pct + '%';
+  fillEl.style.width = pct + '%';
+}
+
+// ---------- Math ----------
+const d3 = (a, b) => Math.hypot(a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0));
+function angle(a, b, c) {
+  const v1 = [a.x - b.x, a.y - b.y, (a.z || 0) - (b.z || 0)];
+  const v2 = [c.x - b.x, c.y - b.y, (c.z || 0) - (b.z || 0)];
+  const dot = v1[0]*v2[0] + v1[1]*v2[1] + v1[2]*v2[2];
+  const m = Math.hypot(...v1) * Math.hypot(...v2);
+  if (!m) return 0;
+  return Math.acos(Math.max(-1, Math.min(1, dot / m))) * 180 / Math.PI;
+}
+function extendedFingers(k) {   // k = 21 world landmarks (meters)
+  const up = [], info = [];
+  const tAng = angle(k[2], k[3], k[4]);
+  const tOut = d3(k[4], k[17]) / (d3(k[5], k[17]) || 1);
+  if (tAng > 140 && tOut > 1.1) up.push('Thumb');
+  info.push('T:' + Math.round(tAng) + '/' + tOut.toFixed(1));
+  const defs = [
+    { n: 'Index',  m: 5,  p: 6,  t: 8,  s: 'I' },
+    { n: 'Middle', m: 9,  p: 10, t: 12, s: 'M' },
+    { n: 'Ring',   m: 13, p: 14, t: 16, s: 'R' },
+    { n: 'Pinky',  m: 17, p: 18, t: 20, s: 'P' }
+  ];
+  for (const f of defs) {
+    const a = angle(k[f.m], k[f.p], k[f.t]);
+    if (a > 140 && d3(k[f.t], k[0]) > d3(k[f.p], k[0])) up.push(f.n);
+    info.push(f.s + ':' + Math.round(a));
+  }
+  return { up, dbg: info.join(' ') };
+}
+
+// ---------- Camera + model ----------
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  lastT = -1;
+}
+
+async function createLandmarker(delegate) {
+  const vision = await FilesetResolver.forVisionTasks(WASM);
+  return HandLandmarker.createFromOptions(vision, {
+    baseOptions: { modelAssetPath: MODEL, delegate },
+    runningMode: 'VIDEO',
+    numHands: 2,
+    minHandDetectionConfidence: 0.5,
+    minHandPresenceConfidence: 0.5,
+    minTrackingConfidence: 0.5
+  });
+}
+
+startBtn.onclick = async () => {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!landmarker) {
+      statusEl.textContent = 'MediaPipe model eka load wenawa...';
+      try { landmarker = await createLandmarker('GPU'); }
+      catch (e) { statusEl.textContent = 'GPU nathi nisa CPU use karanawa...'; landmarker = await createLandmarker('CPU'); }
+    }
+    statusEl.textContent = 'Atha camera ekata pennanna ✋';
+    switchBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+    startBtn.disabled = false;
+  }
+};
+
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+
+// ---------- Main loop ----------
+function loop() {
+  if (video.readyState >= 2 && video.videoWidth > 0 && video.currentTime !== lastT) {
+    lastT = video.currentTime;
+    try {
+      const res = landmarker.detectForVideo(video, performance.now());
+      draw(res);
+    } catch (e) {
+      statusEl.textContent = 'Detect error: ' + (e.message || e);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+function draw(res) {
+  const W = canvas.width, H = canvas.height;
+  const fx = x => facing === 'user' ? W - x : x;
+  ctx.clearRect(0, 0, W, H);
+  const hands = res.landmarks || [];
+  const worlds = res.worldLandmarks || [];
+
+  if (!hands.length) {
+    if (mode === 'fingers') { bigEl.textContent = ''; detailEl.textContent = 'Atha hamba wenne naha'; }
+    debugEl.textContent = '';
+    return;
+  }
+
+  // skeleton for every hand
+  hands.forEach(lm => {
+    ctx.strokeStyle = '#4fff8c'; ctx.lineWidth = 3;
+    for (const [a, b] of BONES) {
+      ctx.beginPath();
+      ctx.moveTo(fx(lm[a].x * W), lm[a].y * H);
+      ctx.lineTo(fx(lm[b].x * W), lm[b].y * H);
+      ctx.stroke();
+    }
+    ctx.fillStyle = '#ff4f6a';
+    lm.forEach(p => { ctx.beginPath(); ctx.arc(fx(p.x * W), p.y * H, 4, 0, Math.PI * 2); ctx.fill(); });
+  });
+
+  if (mode === 'fingers') {
+    let total = 0; const lines = [], dbg = [];
+    hands.forEach((lm, i) => {
+      const r = extendedFingers(worlds[i] || lm);
+      total += r.up.length;
+      lines.push('Hand ' + (i + 1) + ': ' + (r.up.length ? r.up.join(', ') : 'closed fist'));
+      dbg.push('Hand ' + (i + 1) + ' ' + r.dbg);
+      ctx.font = 'bold 40px system-ui';
+      ctx.lineWidth = 5; ctx.strokeStyle = '#000';
+      const x = fx(lm[0].x * W) - 10, y = lm[0].y * H + 44;
+      ctx.strokeText(String(r.up.length), x, y);
+      ctx.fillStyle = '#4fff8c'; ctx.fillText(String(r.up.length), x, y);
+    });
+    bigEl.textContent = 'Agili: ' + total;
+    detailEl.textContent = lines.join('  |  ');
+    debugEl.textContent = dbg.join('\n');
+  } else {
+    const lm = hands[0], w = worlds[0] || lm;
+    const ratio = d3(w[4], w[8]) / (d3(w[0], w[9]) || 1);
+    const vol = Math.max(0, Math.min(1, (ratio - MIN_R) / (MAX_R - MIN_R)));
+    smooth += (vol - smooth) * 0.35;
+    applyVolume(smooth);
+    debugEl.textContent = 'ratio: ' + ratio.toFixed(2);
+    ctx.strokeStyle = '#ffd24f'; ctx.lineWidth = 5;
+    ctx.beginPath();
+    ctx.moveTo(fx(lm[4].x * W), lm[4].y * H);
+    ctx.lineTo(fx(lm[8].x * W), lm[8].y * H);
+    ctx.stroke();
+  }
+}
+
+setMode('fingers');
+</script>
+</body>
+</html>
