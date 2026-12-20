@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Detector</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.umd.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 16px 0 8px; }
+  #status { font-size: .9rem; opacity: .8; }
+  button { margin: 10px 6px; padding: 10px 20px; font-size: 1rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 0 auto; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<h1>Face Detector</h1>
+<div id="status">Start button eka thiyanna</div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+const startBtn = document.getElementById('start');
+const switchBtn = document.getElementById('switch');
+
+let model = null;
+let stream = null;
+let facing = 'user'; // 'user' = front, 'environment' = back
+let running = false;
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+}
+
+async function start() {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!model) {
+      statusEl.textContent = 'Model eka load wenawa...';
+      model = await blazeface.load();
+    }
+    statusEl.textContent = 'Detecting... (' + (facing === 'user' ? 'front' : 'back') + ' camera)';
+    switchBtn.disabled = false;
+    if (!running) { running = true; detect(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+    startBtn.disabled = false;
+  }
+}
+
+async function switchCamera() {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try {
+    await openCamera();
+    statusEl.textContent = 'Detecting... (' + (facing === 'user' ? 'front' : 'back') + ' camera)';
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+    facing = facing === 'user' ? 'environment' : 'user';
+  }
+  switchBtn.disabled = false;
+}
+
+async function detect() {
+  if (video.readyState >= 2 && video.videoWidth > 0) {
+    const faces = await model.estimateFaces(video, false);
+    const W = canvas.width;
+    const mirror = facing === 'user';
+    const fx = x => mirror ? W - x : x;
+    ctx.clearRect(0, 0, W, canvas.height);
+    ctx.lineWidth = 3;
+    ctx.font = '16px system-ui';
+    faces.forEach((f, i) => {
+      const [x1, y1] = f.topLeft;
+      const [x2, y2] = f.bottomRight;
+      const left = Math.min(fx(x1), fx(x2));
+      const w = Math.abs(x2 - x1);
+      const h = y2 - y1;
+      ctx.strokeStyle = '#4fff8c';
+      ctx.strokeRect(left, y1, w, h);
+      const label = 'Face ' + (i + 1) + '  ' + Math.round(f.probability[0] * 100) + '%';
+      const tw = ctx.measureText(label).width + 8;
+      ctx.fillStyle = '#4fff8c';
+      ctx.fillRect(left, Math.max(0, y1 - 22), tw, 22);
+      ctx.fillStyle = '#000';
+      ctx.fillText(label, left + 4, Math.max(16, y1 - 6));
+      ctx.fillStyle = '#ff4f6a';
+      f.landmarks.forEach(([lx, ly]) => {
+        ctx.beginPath();
+        ctx.arc(fx(lx), ly, 4, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    });
+    statusEl.textContent = 'Faces: ' + faces.length + ' (' + (mirror ? 'front' : 'back') + ' camera)';
+  }
+  requestAnimationFrame(detect);
+}
+
+startBtn.addEventListener('click', start);
+switchBtn.addEventListener('click', switchCamera);
+</script>
+</body>
+</html>
