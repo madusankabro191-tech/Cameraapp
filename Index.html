@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Camera Object Detector</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 16px 0 8px; }
+  #wrap { position: relative; display: inline-block; max-width: 100%; }
+  video, canvas { max-width: 100%; height: auto; border-radius: 8px; }
+  canvas { position: absolute; left: 0; top: 0; }
+  button { margin: 12px; padding: 10px 22px; font-size: 1rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  #status { font-size: .9rem; opacity: .8; }
+</style>
+</head>
+<body>
+<h1>Camera Object Detector</h1>
+<div id="status">Start button eka thiyanna</div>
+<button id="start">Start Camera</button><br>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+
+<script>
+const video = document.getElementById('video');
+const canvas = document.getElementById('canvas');
+const ctx = canvas.getContext('2d');
+const statusEl = document.getElementById('status');
+let model;
+
+async function start() {
+  try {
+    statusEl.textContent = 'Camera open karanawa...';
+    const stream = await navigator.mediaDevices.getUserMedia({
+      video: { facingMode: 'environment', width: 640, height: 480 }
+    });
+    video.srcObject = stream;
+    await new Promise(r => video.onloadedmetadata = r);
+    video.play();
+    canvas.width = video.videoWidth;
+    canvas.height = video.videoHeight;
+
+    statusEl.textContent = 'Model eka load wenawa...';
+    model = await cocoSsd.load();
+    statusEl.textContent = 'Detecting...';
+    detect();
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + e.message;
+  }
+}
+
+async function detect() {
+  const predictions = await model.detect(video);
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.lineWidth = 3;
+  ctx.font = '16px system-ui';
+  for (const p of predictions) {
+    const [x, y, w, h] = p.bbox;
+    ctx.strokeStyle = '#4fff8c';
+    ctx.strokeRect(x, y, w, h);
+    const label = p.class + ' ' + Math.round(p.score * 100) + '%';
+    const tw = ctx.measureText(label).width + 8;
+    ctx.fillStyle = '#4fff8c';
+    ctx.fillRect(x, Math.max(0, y - 22), tw, 22);
+    ctx.fillStyle = '#000';
+    ctx.fillText(label, x + 4, Math.max(16, y - 6));
+  }
+  requestAnimationFrame(detect);
+}
+
+document.getElementById('start').addEventListener('click', start);
+</script>
+</body>
+</html>
