@@ -1,0 +1,195 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Face Distance Volume</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/blazeface@0.1.0/dist/blazeface.min.umd.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 14px 0 6px; }
+  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; padding: 0 10px; }
+  #vol { font-size: 2.2rem; font-weight: 700; color: #4fff8c; margin: 4px 0; }
+  #bar { width: 80%; max-width: 400px; height: 14px; background: #333; border-radius: 7px; margin: 0 auto 6px; overflow: hidden; }
+  #fill { height: 100%; width: 0; background: #4fff8c; }
+  button, label.btn { display: inline-block; margin: 4px; padding: 9px 14px; font-size: .92rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  label.btn { background: #6b5bff; }
+  .cal { background: #2f7a4f; }
+  #file { display: none; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 8px auto 0; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  canvas { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  #debug { font: 12px monospace; opacity: .5; margin: 6px; min-height: 1.2em; }
+  #hint { font-size: .8rem; opacity: .6; margin: 6px 14px; }
+</style>
+</head>
+<body>
+<h1>Face Distance Volume 🔊</h1>
+<div id="status">Start button eka thiyanna</div>
+<div id="vol">Volume: 50%</div>
+<div id="bar"><div id="fill"></div></div>
+<div>
+  <button id="start">Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<div>
+  <label class="btn" for="file">🎵 Song select</label>
+  <input type="file" id="file" accept="audio/*">
+  <button id="play" disabled>▶ Play</button>
+  <button id="tone">Test tone</button>
+</div>
+<div>
+  <button class="cal" id="setFar" disabled>📏 Set FAR (0%)</button>
+  <button class="cal" id="setNear" disabled>📏 Set NEAR (100%)</button>
+</div>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="canvas"></canvas>
+</div>
+<div id="hint">Mukha camera ekata langa wenakota volume wadi, dura wenakota adu wenawa. Range eka thama hithata hadaganna: dura thiyala <b>Set FAR</b>, langa thiyala <b>Set NEAR</b> press karanna.</div>
+<div id="debug"></div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), canvas = $('canvas'), ctx = canvas.getContext('2d');
+const statusEl = $('status'), volEl = $('vol'), fillEl = $('fill'), debugEl = $('debug');
+const startBtn = $('start'), switchBtn = $('switch'), playBtn = $('play'), toneBtn = $('tone'), fileInput = $('file');
+const farBtn = $('setFar'), nearBtn = $('setNear');
+
+// Face width as a fraction of the video width
+let FAR_F = 0.12;   // face this small -> 0%
+let NEAR_F = 0.50;  // face this big   -> 100%
+
+let model = null, stream = null, facing = 'user', running = false;
+let smooth = 0.5, lastFace = 0.3;
+
+// ---------- Audio ----------
+const audioEl = new Audio();
+audioEl.loop = true;
+let audioCtx = null, gain = null, osc = null;
+function ensureAudio() {
+  if (audioCtx) return;
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  gain = audioCtx.createGain();
+  gain.gain.value = smooth;
+  gain.connect(audioCtx.destination);
+  audioCtx.createMediaElementSource(audioEl).connect(gain);
+}
+fileInput.onchange = () => {
+  const f = fileInput.files[0];
+  if (!f) return;
+  audioEl.src = URL.createObjectURL(f);
+  playBtn.disabled = false;
+  playBtn.textContent = '▶ Play';
+  statusEl.textContent = 'Song: ' + f.name;
+};
+playBtn.onclick = async () => {
+  ensureAudio(); await audioCtx.resume();
+  if (audioEl.paused) { await audioEl.play(); playBtn.textContent = '⏸ Pause'; }
+  else { audioEl.pause(); playBtn.textContent = '▶ Play'; }
+};
+toneBtn.onclick = async () => {
+  ensureAudio(); await audioCtx.resume();
+  if (osc) { osc.stop(); osc = null; toneBtn.textContent = 'Test tone'; return; }
+  osc = audioCtx.createOscillator();
+  osc.type = 'sine'; osc.frequency.value = 440;
+  osc.connect(gain); osc.start();
+  toneBtn.textContent = 'Stop tone';
+};
+function applyVolume(v) {
+  if (gain) gain.gain.setTargetAtTime(v, audioCtx.currentTime, 0.05);
+  const pct = Math.round(v * 100);
+  volEl.textContent = 'Volume: ' + pct + '%';
+  fillEl.style.width = pct + '%';
+}
+
+// ---------- Calibration ----------
+farBtn.onclick = () => { FAR_F = lastFace; statusEl.textContent = 'FAR set: ' + FAR_F.toFixed(2); };
+nearBtn.onclick = () => { NEAR_F = lastFace; statusEl.textContent = 'NEAR set: ' + NEAR_F.toFixed(2); };
+
+// ---------- Camera ----------
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+}
+
+startBtn.onclick = async () => {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!model) {
+      statusEl.textContent = 'Model eka load wenawa...';
+      model = await blazeface.load();
+    }
+    statusEl.textContent = 'Mukha camera ekata pennanna 🙂';
+    switchBtn.disabled = false; farBtn.disabled = false; nearBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+    startBtn.disabled = false;
+  }
+};
+
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+
+// ---------- Main loop ----------
+async function loop() {
+  if (video.readyState >= 2 && video.videoWidth > 0) {
+    let faces = [];
+    try {
+      faces = await model.estimateFaces(video, false);
+    } catch (e) {
+      statusEl.textContent = 'Detect error: ' + (e.message || e);
+      await new Promise(r => setTimeout(r, 500));
+    }
+    const W = canvas.width;
+    const fx = x => facing === 'user' ? W - x : x;
+    ctx.clearRect(0, 0, W, canvas.height);
+
+    if (faces.length) {
+      // use the biggest face (closest person)
+      let best = faces[0], bestW = 0;
+      for (const f of faces) {
+        const w = f.bottomRight[0] - f.topLeft[0];
+        if (w > bestW) { bestW = w; best = f; }
+      }
+      const frac = bestW / W;
+      lastFace = frac;
+      const vol = Math.max(0, Math.min(1, (frac - FAR_F) / (NEAR_F - FAR_F)));
+      smooth += (vol - smooth) * 0.25;
+      applyVolume(smooth);
+      debugEl.textContent = 'face size: ' + frac.toFixed(2) + '  (far ' + FAR_F.toFixed(2) + ' / near ' + NEAR_F.toFixed(2) + ')';
+
+      const [x1, y1] = best.topLeft, [x2, y2] = best.bottomRight;
+      ctx.strokeStyle = '#4fff8c'; ctx.lineWidth = 3;
+      ctx.strokeRect(Math.min(fx(x1), fx(x2)), y1, Math.abs(x2 - x1), y2 - y1);
+    } else {
+      debugEl.textContent = 'Mukha hamba wenne naha';
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+applyVolume(smooth);
+</script>
+</body>
+</html>
