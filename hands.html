@@ -49,6 +49,7 @@ let detector = null;
 let stream = null;
 let facing = 'user';
 let running = false;
+let frames = 0;
 
 const BONES = [
   [0,1],[1,2],[2,3],[3,4],
@@ -131,7 +132,14 @@ async function switchCamera() {
 async function loop() {
   if (video.readyState >= 2 && video.videoWidth > 0) {
     let hands = [];
-    try { hands = await detector.estimateHands(video, { flipHorizontal: false }); } catch (e) {}
+    try {
+      hands = await detector.estimateHands(video, { flipHorizontal: false });
+      frames++;
+    } catch (e) {
+      statusEl.textContent = 'Detect error: ' + (e.message || e);
+      console.error(e);
+      await new Promise(r => setTimeout(r, 500));
+    }
     const W = canvas.width;
     const mirror = facing === 'user';
     const fx = x => mirror ? W - x : x;
@@ -169,7 +177,9 @@ async function loop() {
     });
 
     countEl.textContent = hands.length ? 'Agili: ' + total : '';
-    detailEl.textContent = hands.length ? lines.join('  |  ') : 'Atha hamba wenne naha';
+    detailEl.textContent = hands.length
+      ? lines.join('  |  ')
+      : 'Atha hamba wenne naha (frames checked: ' + frames + ')';
   }
   requestAnimationFrame(loop);
 }
