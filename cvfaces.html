@@ -1,0 +1,232 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>OpenCV Face Count + Horns</title>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #111; color: #eee; text-align: center; }
+  h1 { font-size: 1.2rem; margin: 14px 0 6px; }
+  #status { font-size: .85rem; opacity: .8; min-height: 1.2em; padding: 0 10px; }
+  #count { font-size: 2.2rem; font-weight: 700; color: #4fff8c; min-height: 2.8rem; }
+  button { margin: 6px 4px; padding: 10px 18px; font-size: .95rem; border: 0; border-radius: 8px; background: #4f8cff; color: #fff; }
+  button:disabled { opacity: .4; }
+  #wrap { position: relative; width: 100%; max-width: 640px; margin: 6px auto 0; }
+  video { width: 100%; height: auto; display: block; border-radius: 8px; background: #000; }
+  video.mirror { transform: scaleX(-1); }
+  #overlay { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
+  label { font-size: .85rem; opacity: .85; }
+</style>
+</head>
+<body>
+<h1>OpenCV Face Counter 😈</h1>
+<div id="status">OpenCV load wenawa... (tikak welawa yanawa)</div>
+<div id="count"></div>
+<div>
+  <button id="start" disabled>Start Camera</button>
+  <button id="switch" disabled>Switch Camera</button>
+</div>
+<label><input type="checkbox" id="horns" checked> Horns 😈</label>
+<div id="wrap">
+  <video id="video" autoplay playsinline muted></video>
+  <canvas id="overlay"></canvas>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const video = $('video'), overlay = $('overlay'), octx = overlay.getContext('2d');
+const statusEl = $('status'), countEl = $('count'), startBtn = $('start'), switchBtn = $('switch'), hornsEl = $('horns');
+
+const CASCADE_URL = 'https://raw.githubusercontent.com/opencv/opencv/4.x/data/haarcascades/haarcascade_frontalface_default.xml';
+const PROC_W = 320;           // detection width (smaller = faster)
+
+const small = document.createElement('canvas');
+const sctx = small.getContext('2d', { willReadFrequently: true });
+
+let stream = null, facing = 'user', running = false;
+let cascade = null, src = null, gray = null, faces = null, minSize = null;
+let procH = 0;
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+const CV_SOURCES = [
+  'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js',
+  'https://docs.opencv.org/4.8.0/opencv.js'
+];
+
+function loadScript(url) {
+  return new Promise((resolve, reject) => {
+    const s = document.createElement('script');
+    s.src = url;
+    s.onload = resolve;
+    s.onerror = () => reject(new Error('Load wenne naha: ' + url));
+    document.head.appendChild(s);
+  });
+}
+
+async function loadOpenCV() {
+  let lastErr;
+  for (const url of CV_SOURCES) {
+    try {
+      statusEl.textContent = 'OpenCV load wenawa... (MB 10k, tikak welawa yanawa)';
+      await loadScript(url);
+      return;
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr;
+}
+
+// Note: the cv object can look like a "thenable", so we poll for it instead of awaiting it.
+async function waitForCv() {
+  for (let i = 0; i < 900; i++) {          // up to ~90 seconds
+    if (window.cv) {
+      if (window.cv instanceof Promise && !window.cv._hooked) {
+        window.cv._hooked = true;
+        window.cv.then(m => { window.cv = m; });
+      }
+      if (window.cv.Mat && window.cv.CascadeClassifier) return;
+    }
+    await sleep(100);
+  }
+  throw new Error('OpenCV initialize wenne naha');
+}
+
+async function loadCascade() {
+  const res = await fetch(CASCADE_URL);
+  if (!res.ok) throw new Error('Face model file eka download wenne naha');
+  const buf = new Uint8Array(await res.arrayBuffer());
+  cv.FS_createDataFile('/', 'face.xml', buf, true, false, false);
+  cascade = new cv.CascadeClassifier();
+  if (!cascade.load('face.xml')) throw new Error('Cascade load wenne naha');
+}
+
+async function init() {
+  try {
+    await loadOpenCV();
+    statusEl.textContent = 'OpenCV initialize wenawa...';
+    await waitForCv();
+    statusEl.textContent = 'Face model eka load wenawa...';
+    await loadCascade();
+    faces = new cv.RectVector();
+    minSize = new cv.Size(30, 30);
+    statusEl.textContent = 'Ready! Start Camera press karanna';
+    startBtn.disabled = false;
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+  }
+}
+
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+
+  overlay.width = video.videoWidth;
+  overlay.height = video.videoHeight;
+  procH = Math.round(video.videoHeight * PROC_W / video.videoWidth);
+  small.width = PROC_W; small.height = procH;
+  if (src) src.delete();
+  if (gray) gray.delete();
+  src = new cv.Mat(procH, PROC_W, cv.CV_8UC4);
+  gray = new cv.Mat();
+}
+
+startBtn.onclick = async () => {
+  try {
+    startBtn.disabled = true;
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    statusEl.textContent = 'Mukha camera ekata pennanna 🙂';
+    switchBtn.disabled = false;
+    if (!running) { running = true; loop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+    startBtn.disabled = false;
+  }
+};
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+
+// ---------- Drawing ----------
+function drawHorn(bx, by, w, h, dir) {
+  // dir = -1 (left horn leans left), +1 (right horn leans right)
+  const bw = w * 0.2;
+  const tipX = bx + dir * w * 0.12, tipY = by - h * 0.42;
+  octx.beginPath();
+  octx.moveTo(bx - bw / 2, by);
+  octx.quadraticCurveTo(bx - bw / 2 + dir * w * 0.02, by - h * 0.22, tipX, tipY);
+  octx.quadraticCurveTo(bx + bw / 2 + dir * w * 0.08, by - h * 0.2, bx + bw / 2, by);
+  octx.closePath();
+  const g = octx.createLinearGradient(bx, by, tipX, tipY);
+  g.addColorStop(0, '#7a0000');
+  g.addColorStop(1, '#ff3b30');
+  octx.fillStyle = g;
+  octx.fill();
+  octx.lineWidth = 2;
+  octx.strokeStyle = '#300';
+  octx.stroke();
+}
+
+function drawFace(x, y, w, h, i) {
+  octx.strokeStyle = '#4fff8c';
+  octx.lineWidth = 3;
+  octx.strokeRect(x, y, w, h);
+
+  if (hornsEl.checked) {
+    drawHorn(x + w * 0.25, y + h * 0.08, w, h, -1);
+    drawHorn(x + w * 0.75, y + h * 0.08, w, h, +1);
+  }
+  const label = 'Face ' + (i + 1);
+  octx.font = 'bold 18px system-ui';
+  const ty = Math.max(20, y - h * (hornsEl.checked ? 0.46 : 0.04));
+  octx.lineWidth = 4; octx.strokeStyle = '#000';
+  octx.strokeText(label, x, ty);
+  octx.fillStyle = '#4fff8c';
+  octx.fillText(label, x, ty);
+}
+
+// ---------- Detection loop ----------
+function loop() {
+  if (video.readyState >= 2 && video.videoWidth > 0 && src) {
+    try {
+      sctx.drawImage(video, 0, 0, PROC_W, procH);
+      const img = sctx.getImageData(0, 0, PROC_W, procH);
+      src.data.set(img.data);
+      cv.cvtColor(src, gray, cv.COLOR_RGBA2GRAY);
+      cv.equalizeHist(gray, gray);
+      cascade.detectMultiScale(gray, faces, 1.1, 5, 0, minSize);
+
+      const scale = video.videoWidth / PROC_W;
+      const W = overlay.width;
+      octx.clearRect(0, 0, W, overlay.height);
+      const n = faces.size();
+      for (let i = 0; i < n; i++) {
+        const r = faces.get(i);
+        const w = r.width * scale, h = r.height * scale;
+        const x0 = r.x * scale, y = r.y * scale;
+        const x = facing === 'user' ? W - x0 - w : x0;   // mirror for front camera
+        drawFace(x, y, w, h, i);
+      }
+      countEl.textContent = n === 0 ? 'Mukha hamba wenne naha' : 'Faces: ' + n;
+    } catch (e) {
+      statusEl.textContent = 'Detect error: ' + (e.message || e);
+    }
+  }
+  requestAnimationFrame(loop);
+}
+
+init();
+</script>
+</body>
+</html>
