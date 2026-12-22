@@ -90,7 +90,7 @@
   <button class="danger" id="resetBtn">Reset all</button>
 </div>
 <div class="hint">
-<b>Record:</b> class ekaka <b>⏺ Record</b> press karala object eka camera ekata pennanna, angles/light maru karamin. Iwara unama <b>⏹ Stop</b> press karanna (auto stop: frames 200ka).<br><br><b>Tips:</b> class ekakata <b>photos 50-100+</b> gannna: wena wena light (ඉර / සෙවන / ගෙය ඇතුළත), angles, backgrounds, leaf eke dekama passa, tharuna / ගොඩක් paraana leaves. <b>"Other leaf"</b> saha <b>"Not a leaf"</b> class ekak nathnam model eka dena podi ekakma mulu lokayatama "pepper leaf" kiyanawa. Train karapu photos wala nemei, <b>aluth photos</b> walin test karanna.<br><br>
+<b>Video:</b> class ekaka <b>🎥 Record video</b> press karala object eka camera ekata pennanna, angles/light maru karamin. Iwara unama <b>⏹ Stop</b> press karanna (auto stop: seconds 30). E video eken <b>frames automatically extract</b> wenawa. Gallery eke thiyena video ekakuth <b>🎞 Add video</b> eken dala frames ganna puluwan. Test accuracy eka honest wenna, class ekakata <b>wena wena videos/photos godak</b> gannna.<br><br><b>Tips:</b> class ekakata <b>photos 50-100+</b> gannna: wena wena light (ඉර / සෙවන / ගෙය ඇතුළත), angles, backgrounds, leaf eke dekama passa, tharuna / ගොඩක් paraana leaves. <b>"Other leaf"</b> saha <b>"Not a leaf"</b> class ekak nathnam model eka dena podi ekakma mulu lokayatama "pepper leaf" kiyanawa. Train karapu photos wala nemei, <b>aluth photos</b> walin test karanna.<br><br>
 Roga (disease) check eka <b>godak walata guess ekak</b> witharai. Eka agri officer kenek / Export Agriculture Department eke advice walata pahala nowe.
 </div>
 
@@ -223,15 +223,19 @@ function renderClasses() {
     card.className = 'card';
     card.innerHTML =
       '<div class="head"><span class="nm"></span><span class="count"></span></div>' +
-      '<div><button class="rec">⏺ Record</button>' +
-      '<label class="btn blue">🖼 Add photos<input type="file" accept="image/*" multiple></label>' +
+      '<div><button class="rec">🎥 Record video</button>' +
+      '<label class="btn blue vidl">🎞 Add video<input type="file" class="vidin" accept="video/*"></label>' +
+      '<label class="btn blue">🖼 Add photos<input type="file" class="phin" accept="image/*" multiple></label>' +
       '<button class="sec clr">Clear</button><button class="danger del">🗑</button></div>';
     card.querySelector('.nm').textContent = name;
     ui[name] = { count: card.querySelector('.count'), rec: card.querySelector('.rec') };
     ui[name].rec.onclick = () => toggleRecord(name);
 
-    const input = card.querySelector('input[type=file]');
+    const input = card.querySelector('.phin');
     input.onchange = () => { const files = [...input.files]; input.value = ''; addPhotos(name, files); };
+    const vin = card.querySelector('.vidin');
+    vin.onchange = () => { const f = vin.files[0]; vin.value = ''; if (f) processVideo(f, name, 0); };
+    ui[name].vid = vin;
 
     card.querySelector('.clr').onclick = () => { samples = samples.filter(s => s.label !== name); refreshCounts(); };
     card.querySelector('.del').onclick = () => {
@@ -254,53 +258,132 @@ $('presetId').onclick = () => { ['Black pepper leaf', 'Other leaf', 'Not a leaf'
 $('presetHealth').onclick = () => { ['Healthy leaf', 'Leaf spots', 'Yellowing', 'Dry / wilting'].forEach(addClass); renderClasses(); };
 
 // ---------- collecting samples ----------
-const MAX_FRAMES = 200;           // auto-stop (about 30 seconds)
-const REC_INTERVAL = 150;         // ms between frames
-let recLabel = null, recTimer = null, recCount = 0, holdFrames = 0, holdGroup = 0;
+const MAX_REC_SEC = 30;           // auto-stop video recording
+const MAX_VIDEO_FRAMES = 150;     // max frames taken from one video
+let recLabel = null, mediaRec = null, recChunks = [], recStartTs = 0, recUITimer = null, processing = false;
+
+function pickMime() {
+  if (!window.MediaRecorder) return '';
+  const c = ['video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm', 'video/mp4'];
+  return c.find(t => MediaRecorder.isTypeSupported(t)) || '';
+}
 
 function setRecUI() {
   Object.keys(ui).forEach(n => {
     const on = recLabel === n;
-    ui[n].rec.textContent = on ? '⏹ Stop' : '⏺ Record';
+    ui[n].rec.textContent = on ? '⏹ Stop' : '🎥 Record video';
     ui[n].rec.classList.toggle('recording', on);
+    ui[n].rec.disabled = processing || (!!recLabel && !on);
+    if (ui[n].vid) ui[n].vid.disabled = processing || !!recLabel;
   });
-  badge.style.display = recLabel ? 'block' : 'none';
-  badge.textContent = recLabel ? '● REC  ' + recLabel + '  ' + recCount : '';
+  switchBtn.disabled = !camRunning || !!recLabel || processing;
+  if (recLabel) {
+    const sec = Math.floor((performance.now() - recStartTs) / 1000);
+    badge.style.display = 'block';
+    badge.textContent = '● REC  ' + recLabel + '  ' + Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
+  } else badge.style.display = 'none';
 }
 
 async function toggleRecord(name) {
+  if (processing) { statusEl.textContent = 'Frames extract wenawa, tikak inna'; return; }
   if (recLabel === name) { stopRecord(); return; }
-  if (recLabel) stopRecord();
+  if (recLabel) return;
   if (!net) { statusEl.textContent = 'AI engine eka load wenawa, tikak inna'; return; }
+  if (!window.MediaRecorder) { statusEl.textContent = 'Me browser eka video record karanne naha. 🎞 Add video use karanna'; return; }
   if (!camRunning) {
-    try {
-      await openCamera();
-      camBtn.disabled = true; switchBtn.disabled = false;
-    } catch (e) { statusEl.textContent = 'Camera error: ' + (e.message || e); return; }
+    try { await openCamera(); camBtn.disabled = true; }
+    catch (e) { statusEl.textContent = 'Camera error: ' + (e.message || e); return; }
   }
-  recLabel = name; recCount = 0; holdFrames = 0; holdGroup = groupCounter++;
-  addFrame(name);
-  recTimer = setInterval(() => addFrame(name), REC_INTERVAL);
+  try {
+    const mime = pickMime();
+    recChunks = [];
+    mediaRec = new MediaRecorder(stream, mime ? { mimeType: mime } : undefined);
+    mediaRec.ondataavailable = e => { if (e.data && e.data.size) recChunks.push(e.data); };
+    mediaRec.onstop = onRecStopped;
+    mediaRec.start(500);
+  } catch (e) { statusEl.textContent = 'Record start wenne naha: ' + (e.message || e); return; }
+  recLabel = name; recStartTs = performance.now();
+  recUITimer = setInterval(() => {
+    setRecUI();
+    if ((performance.now() - recStartTs) / 1000 >= MAX_REC_SEC) stopRecord();
+  }, 250);
   setRecUI();
-  statusEl.textContent = '⏺ Record wenawa: "' + name + '" (object eka angles walin wenas karala pennanna)';
+  statusEl.textContent = '🎥 Video record wenawa: "' + name + '" (object eka angles walin wenas karala pennanna)';
 }
 
 function stopRecord() {
-  if (recTimer) { clearInterval(recTimer); recTimer = null; }
-  if (recLabel) statusEl.textContent = '⏹ Record nawaththuwa (' + recCount + ' frames, "' + recLabel + '")';
-  recLabel = null;
-  setRecUI();
+  if (recUITimer) { clearInterval(recUITimer); recUITimer = null; }
+  if (mediaRec && mediaRec.state !== 'inactive') { try { mediaRec.stop(); } catch (e) {} }
 }
 
-function addFrame(label) {
-  if (video.readyState < 2) return;
-  if (holdFrames > 0 && holdFrames % 12 === 0) holdGroup = groupCounter++;   // burst of ~12 frames = one "capture"
-  holdFrames++; recCount++;
-  drawCrop(video, video.videoWidth, video.videoHeight, V0);
-  samples.push({ label, group: holdGroup, emb: embedCanvas(work) });
-  refreshCounts();
+async function onRecStopped() {
+  const label = recLabel;
+  const secs = (performance.now() - recStartTs) / 1000;
+  recLabel = null;
   setRecUI();
-  if (recCount >= MAX_FRAMES) stopRecord();
+  if (!label) return;
+  if (secs < 1 || !recChunks.length) { statusEl.textContent = 'Video eka kuduyi, aye record karanna'; return; }
+  const blob = new Blob(recChunks, { type: (mediaRec && mediaRec.mimeType) || 'video/webm' });
+  recChunks = [];
+  await processVideo(blob, label, secs);
+}
+
+// Play the recorded/uploaded video and pick frames at regular intervals
+async function extractFrames(blob, label, hintSecs) {
+  const url = URL.createObjectURL(blob);
+  const vx = document.createElement('video');
+  vx.muted = true; vx.playsInline = true; vx.preload = 'auto'; vx.src = url;
+  try {
+    await new Promise((res, rej) => { vx.onloadeddata = res; vx.onerror = () => rej(new Error('Video eka read karanna ba')); });
+    const dur = (isFinite(vx.duration) && vx.duration > 0) ? vx.duration : (hintSecs || 30);
+    const step = Math.max(0.2, dur / MAX_VIDEO_FRAMES);
+    let nextT = 0, count = 0, inGroup = 0, group = groupCounter++;
+    vx.playbackRate = 2;
+    await vx.play();
+    await new Promise(resolve => {
+      let iv = null, guard = null, done = false;
+      const finish = () => { if (done) return; done = true; clearInterval(iv); clearTimeout(guard); resolve(); };
+      vx.onended = finish;
+      guard = setTimeout(finish, (dur / 2 + 20) * 1000);
+      iv = setInterval(() => {
+        if (vx.readyState < 2 || !vx.videoWidth) return;
+        const t = vx.currentTime;
+        progfill.style.width = Math.min(100, Math.round(t / dur * 100)) + '%';
+        if (t < nextT) return;
+        nextT = t + step;
+        if (inGroup >= 12) { group = groupCounter++; inGroup = 0; }   // ~12 frames = one "capture" (honest test split)
+        inGroup++;
+        const vs = augEl.checked ? [V0, VARIANTS[1 + Math.floor(Math.random() * 3)]] : [V0];
+        for (const v of vs) {
+          drawCrop(vx, vx.videoWidth, vx.videoHeight, v);
+          samples.push({ label, group, emb: embedCanvas(work) });
+        }
+        count++;
+        statusEl.textContent = 'Frames extract wenawa: ' + count + '  (' + Math.round(t) + 's / ' + Math.round(dur) + 's)';
+        refreshCounts();
+      }, 60);
+    });
+    return count;
+  } finally {
+    URL.revokeObjectURL(url);
+    vx.removeAttribute('src'); vx.load();
+  }
+}
+
+async function processVideo(blob, label, hintSecs) {
+  if (!net) { statusEl.textContent = 'AI engine eka load wenawa, tikak inna'; return; }
+  if (processing) return;
+  processing = true; setRecUI();
+  prog.style.display = 'block'; progfill.style.width = '0';
+  try {
+    const n = await extractFrames(blob, label, hintSecs);
+    statusEl.textContent = '✅ Video eken frames ' + n + 'k extract una ("' + label + '")';
+  } catch (e) {
+    statusEl.textContent = 'Video error: ' + (e.message || e);
+  }
+  processing = false;
+  prog.style.display = 'none';
+  setRecUI(); refreshCounts();
 }
 
 async function addPhotos(label, files) {
@@ -435,10 +518,11 @@ async function openCamera() {
   camRunning = true;
 }
 camBtn.onclick = async () => {
-  try { camBtn.disabled = true; await openCamera(); switchBtn.disabled = false; statusEl.textContent = 'Camera on ✅'; }
+  try { camBtn.disabled = true; await openCamera(); setRecUI(); statusEl.textContent = 'Camera on ✅'; }
   catch (e) { statusEl.textContent = 'Camera error: ' + (e.message || e); camBtn.disabled = false; }
 };
 switchBtn.onclick = async () => {
+  if (recLabel || processing) return;
   switchBtn.disabled = true;
   facing = facing === 'user' ? 'environment' : 'user';
   try { await openCamera(); } catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
