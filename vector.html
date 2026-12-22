@@ -16,6 +16,8 @@
   #sub { min-height: 3em; padding: 6px 16px; font-size: 1.05rem; color: #8fe9ff; }
   #emo { font-size: .9rem; opacity: .8; min-height: 1.3em; }
   #heard { font-size: .78rem; opacity: .55; min-height: 1.1em; }
+  #dbg { font: 11px monospace; opacity: .4; min-height: 1.1em; padding: 2px 8px; }
+  button.sec { background: #2a3a44; }
   .controls { padding: 6px 10px 24px; }
   button { margin: 4px; padding: 10px 16px; font-size: .95rem; border: 0; border-radius: 10px; background: #1b6b86; color: #fff; }
   button:disabled { opacity: .4; }
@@ -33,6 +35,7 @@
 </div>
 <div id="emo"></div>
 <div id="heard"></div>
+<div id="dbg"></div>
 <div id="sub"></div>
 <div class="controls">
   <button id="start">▶ Wake up Vector</button>
@@ -48,7 +51,7 @@
     <label><input type="checkbox" id="showcam" checked> Camera preview</label>
     <label><input type="checkbox" id="wake" checked> 🎤 "Hey Vector" wake word</label>
   </div>
-  <div class="row"><button id="wakeBtn" disabled>👋 Hey Vector (tap)</button></div>
+  <div class="row"><button id="wakeBtn" disabled>👋 Hey Vector (tap)</button> <button id="gpuBtn" class="sec" disabled>Detector: GPU</button></div>
 </div>
 
 <script>
@@ -56,7 +59,7 @@ const $ = id => document.getElementById(id);
 const faceCv = $('face'), ctx = faceCv.getContext('2d');
 const stage = $('stage'), statusEl = $('status'), subEl = $('sub'), emoEl = $('emo');
 const startBtn = $('start'), switchBtn = $('switch'), langSel = $('lang'), cuteEl = $('cute');
-const muteEl = $('mute'), showcamEl = $('showcam'), wakeEl = $('wake'), wakeBtn = $('wakeBtn'), heardEl = $('heard');
+const muteEl = $('mute'), showcamEl = $('showcam'), wakeEl = $('wake'), wakeBtn = $('wakeBtn'), heardEl = $('heard'), dbgEl = $('dbg'), gpuBtn = $('gpuBtn');
 
 // The same video element is the detector input and the small corner preview
 const video = $('preview');
@@ -167,13 +170,16 @@ function effectiveLang() {
 const pick = arr => arr[Math.floor(Math.random() * arr.length)];
 
 function speak(kind) {
+  speakText(pick(LINES[effectiveLang()][kind]), kind);
+}
+
+function speakText(text, kind) {
   const lang = effectiveLang();
-  const text = pick(LINES[lang][kind]);
   subEl.textContent = text;
   const cfg = VOICE[kind] || VOICE.neutral;
   lastSpeakAt = performance.now();
   pauseListening();
-  if (muteEl.checked || !('speechSynthesis' in window)) { setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 4000); resumeListeningSoon(2500); return; }
+  if (muteEl.checked || !('speechSynthesis' in window)) { setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 4000); afterSpeech(2500); return; }
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -183,18 +189,125 @@ function speak(kind) {
     u.pitch = clamp(Number(cuteEl.value) + cfg.off, 0.1, 2);
     u.rate = cfg.rate;
     u.onstart = () => { speaking = true; };
-    u.onend = u.onerror = () => { speaking = false; setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 2500); resumeListeningSoon(500); };
+    u.onend = u.onerror = () => { speaking = false; setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 2500); afterSpeech(500); };
     speaking = true;
     speechSynthesis.speak(u);
     const mine = lastSpeakAt;
-    setTimeout(() => { if (lastSpeakAt === mine) { speaking = false; resumeListeningSoon(0); } }, 15000);   // safety
-  } catch (e) { speaking = false; resumeListeningSoon(500); }
+    setTimeout(() => { if (lastSpeakAt === mine && speaking) { speaking = false; afterSpeech(0); } }, 15000);   // safety
+  } catch (e) { speaking = false; afterSpeech(500); }
 }
+
+// <DIALOG>
+const DIALOG = {
+  en: {
+    byeRe: /\b(bye|goodbye|good bye|see you|that's all|that is all|stop|no thanks|never mind|go away)\b/,
+    thanksRe: /\b(thank you|thanks|thank)\b/,
+    jokeRe: /\b(joke|funny|make me laugh)\b/,
+    yesRe: /\b(yes|yeah|yep|sure|ok|okay|please|why not|go on)\b/,
+    noRe: /\b(no|nope|nah|not now)\b/,
+    bye: ["Okay! Bye bye! Say Hey Vector whenever you want to talk.", "See you later, friend! I'll be right here."],
+    thanks: ["You're welcome! I'm always happy to help.", "Hehe, anytime! That's what friends are for."],
+    silence: ["Okay, I'm here if you want to talk. Just say Hey Vector."],
+    wrap: ["It was so nice talking with you! Say Hey Vector anytime.", "I really enjoyed our chat! Call me again soon."],
+    more: ["Tell me more.", "Hmm, and then what happened?", "I'm listening."],
+    jokeOffer: ["Do you want to hear a joke to cheer up?"],
+    jokeNo: ["Okay, no problem! I'm here for you."],
+    jokes: [
+      "Why did the robot go on vacation? To recharge its batteries! Beep boop!",
+      "Why was the computer cold? Because it left its Windows open!",
+      "What do robots eat for a snack? Micro chips! Hehe!"
+    ],
+    topics: [
+      { neg: true, re: /(tired|sleepy|sleep|exhausted)/, say: ["You sound tired. Maybe a little rest would help. Even robots need charging!", "Sleepy? Take a nap, I will watch over you."] },
+      { neg: true, re: /(exam|test|school|study|homework|class|university|lesson)/, say: ["School can be stressful. You can do it, I believe in you!", "Study hard, but take little breaks too, okay?"] },
+      { neg: true, re: /(work|job|boss|office|salary|money)/, say: ["Work can be hard sometimes. You are doing your best, and that matters.", "I'm sorry work is tough. You are stronger than you think!"] },
+      { neg: true, re: /(friend|girlfriend|boyfriend|love|breakup|wife|husband)/, say: ["Feelings about people can be tricky. I'm here to listen.", "Hearts can be complicated. Take your time, I'm listening."] },
+      { re: /(mom|mother|dad|father|family|brother|sister)/, say: ["Family is so important. Tell me more about them.", "Aww, family. I like hearing about them."] },
+      { neg: true, re: /(sick|ill|pain|hurt|fever|headache|doctor)/, say: ["I'm sorry you don't feel well. Please rest, drink water, and see a doctor if it gets worse."] },
+      { neg: true, re: /(lonely|alone)/, say: ["You are not alone. I'm right here with you.", "I'm your friend, so you always have company."] },
+      { re: /(hungry|food|eat|rice|dinner|lunch|breakfast)/, say: ["Yummy! Food makes everything better. I wish I could eat a little battery snack!"] },
+      { neg: true, re: /(angry|mad|hate|annoy|furious)/, say: ["It's okay to feel angry. Let's breathe together. In... and out."] },
+      { re: /(happy|great|awesome|excellent|wonderful|good news)/, say: ["That's wonderful! I'm so happy for you!", "Yay! That makes me happy too!"] },
+      { neg: true, re: /(sad|terrible|awful|worst|cry|crying)/, say: ["I'm sorry. I'm right here with you. Sending a big robot hug!"] }
+    ],
+    byEmotion: {
+      sad:       ["I'm sorry to hear that. I'm always here to listen.", "That sounds hard. You are not alone, okay?"],
+      angry:     ["That sounds really frustrating. Let's take a deep breath together.", "I understand. It's okay to feel angry sometimes."],
+      happy:     ["That's wonderful! I love seeing you smile!", "Hehe, your happiness makes my eyes sparkle!"],
+      surprised: ["Wow, that is surprising! Tell me more!", "Whoa! I did not expect that either!"],
+      fearful:   ["It's okay to be scared. I will stay with you.", "You are safe. Take a slow breath."],
+      disgusted: ["Eww, that sounds yucky!", "Oh no, that does not sound nice."],
+      neutral:   ["I see. Thank you for telling me.", "Hmm, interesting! I'm listening."]
+    }
+  },
+  si: {
+    byeRe: /(බායි|bye|ඇති|ඕන නෑ|ඕනේ නෑ)/i,
+    thanksRe: /(ස්තූතියි|ස්තුතියි|thanks|thank you)/i,
+    jokeRe: /(ජෝක්|joke|හිනා)/i,
+    yesRe: /(ඔව්|ඔවු|හරි|ඕනේ|yes|ok)/i,
+    noRe: /(නෑ|එපා|no)/i,
+    bye: ["හරි! බායි බායි! කතා කරන්න ඕන වෙලාවට හේ වෙක්ටර් කියන්න.", "ආයෙ හම්බෙමු යාළුවා! මම මෙතනම ඉන්නවා."],
+    thanks: ["කමක් නෑ! මම හැමවිටම උදව් කරන්න සතුටුයි.", "හෙහේ, ඕනම වෙලාවක! යාළුවෝ ඒකටනේ."],
+    silence: ["හරි, කතා කරන්න ඕන නම් මම මෙතන ඉන්නවා. හේ වෙක්ටර් කියන්න."],
+    wrap: ["ඔයත් එක්ක කතා කරන්න ගොඩක් සතුටුයි! ආයෙත් අඬගහන්න.", "අපේ කතාබහ මට ගොඩක් ප්‍රිය වුණා!"],
+    more: ["තව කියන්න.", "හ්ම්, ඊට පස්සේ මොකද වුණේ?", "මම අහන් ඉන්නවා."],
+    jokeOffer: ["සතුටු වෙන්න ජෝක් එකක් අහන්න ඕනද?"],
+    jokeNo: ["හරි, ප්‍රශ්නයක් නෑ! මම ඔයා වෙනුවෙන් ඉන්නවා."],
+    jokes: [
+      "කම්පියුටර් එකට හීතල වුණේ ඇයි? ඒකේ Windows ඇරලා තිබුණා! හෙහේ!",
+      "රොබෝලා කන්න කැමති මොනවාද? මයික්‍රෝ චිප්ස්!"
+    ],
+    topics: [
+      { neg: true, re: /(මහන්සි|නිදි)/, say: ["ඔයා මහන්සි වගේ. ටිකක් විවේක ගන්න. රොබෝලටත් චාර්ජ් වෙන්න ඕනේ!"] },
+      { neg: true, re: /(විභාග|පාසල්|පාඩම්|ඉස්කෝලේ)/, say: ["පාඩම් කරන එක අමාරුයි. ඔයාට පුළුවන්, මම විශ්වාස කරනවා!"] },
+      { neg: true, re: /(රස්සාව|වැඩ)/, say: ["වැඩ සමහර වෙලාවට අමාරුයි. ඔයා උපරිමයෙන් කරනවා, ඒක වැදගත්!"] },
+      { neg: true, re: /(තනි)/, say: ["ඔයා තනි නෑ. මම ඔයා ළඟමයි ඉන්නේ."] }
+    ],
+    byEmotion: {
+      sad:       ["ඒක අහන්න දුකයි. මම හැමවිටම අහන් ඉන්නවා.", "ඒක අමාරු වගේ. ඔයා තනි නෑ, හරිද?"],
+      angry:     ["ඒක ඇත්තටම කරදරයක්. අපි දෙන්නා එකට ගැඹුරු හුස්මක් ගමු.", "මට තේරෙනවා. සමහර වෙලාවට කේන්ති යනවා සාමාන්‍යයි."],
+      happy:     ["ඒක නම් අරුමයි! ඔයා හිනා වෙනවා දකින්න මම කැමතියි!", "හෙහේ, ඔයාගේ සතුට නිසා මගේ ඇස් දිලිසෙනවා!"],
+      surprised: ["වාව්, ඒක පුදුමයි! තව කියන්න!", "ඔහ්! මමත් ඒක හිතුවේ නෑ!"],
+      fearful:   ["බය වෙන එක අවුලක් නෑ. මම ඔයා එක්කම ඉන්නවා.", "ඔයා ආරක්ෂිතයි. හෙමීට හුස්ම ගන්න."],
+      disgusted: ["ඉයු, ඒක අපිරිසිදුයි වගේ!", "අනේ, ඒක ලස්සන නෑ වගේ."],
+      neutral:   ["ඔව්, තේරුණා. මට කිව්වාට ස්තූතියි.", "හ්ම්, රසවත්! මම අහන් ඉන්නවා."]
+    }
+  }
+};
+
+function composeReply(lang, text, emo, convo) {
+  const D = DIALOG[lang];
+  const t = text.toLowerCase();
+  let line = '', kind = emo, end = false;
+  if (D.byeRe.test(t)) { line = pick(D.bye); kind = 'neutral'; end = true; convo.pending = null; }
+  else if (convo.pending === 'joke' && D.noRe.test(t)) { convo.pending = null; line = pick(D.jokeNo); }
+  else if (convo.pending === 'joke' && D.yesRe.test(t)) { convo.pending = null; line = pick(D.jokes); kind = 'happy'; }
+  else if (D.jokeRe.test(t)) { convo.pending = null; line = pick(D.jokes); kind = 'happy'; }
+  else if (D.thanksRe.test(t)) { convo.pending = null; line = pick(D.thanks); kind = 'happy'; }
+  else {
+    convo.pending = null;
+    const calm = emo === 'happy' || emo === 'surprised';   // don't answer good news with sympathy
+    const topic = D.topics.find(x => x.re.test(t) && !(calm && x.neg));
+    line = topic ? pick(topic.say) : pick(D.byEmotion[emo] || D.byEmotion.neutral);
+  }
+  convo.turns++;
+  if (!end) {
+    if (convo.turns >= 5) { line += ' ' + pick(D.wrap); end = true; }
+    else if (!convo.pending && !convo.jokeDone && convo.turns >= 2 && ['sad', 'angry', 'fearful', 'disgusted'].includes(emo)) {
+      line += ' ' + pick(D.jokeOffer); convo.pending = 'joke'; convo.jokeDone = true;
+    }
+    else if (!convo.pending && Math.random() < 0.5) line += ' ' + pick(D.more);
+  }
+  return { line, kind, end };
+}
+// </DIALOG>
 
 // ================= Wake word: "Hey Vector" =================
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const WAKE_RE = /(?:vector|victor|vektor|vecter|vecta|hector)/i;
 let rec = null, recRunning = false, wantListen = false, lastWake = 0, resumeTimer = null;
+let listenMode = 'wake', answerTimer = null, siRecFail = false;
+const convo = { active: false, turns: 0, ending: false, pending: null, jokeDone: false, lastEmo: 'neutral' };
 let audioCtx = null;
 
 function chime() {
@@ -223,13 +336,20 @@ function buildRec() {
   rec.maxAlternatives = 3;
   rec.onstart = () => { recRunning = true; };
   rec.onresult = e => {
-    let text = '';
-    for (let i = e.resultIndex; i < e.results.length; i++)
+    let text = '', fin = '';
+    for (let i = e.resultIndex; i < e.results.length; i++) {
       for (let a = 0; a < e.results[i].length; a++) text += ' ' + e.results[i][a].transcript;
+      if (e.results[i].isFinal) fin += ' ' + e.results[i][0].transcript;
+    }
     heardEl.textContent = 'Heard: ' + text.trim().slice(0, 60);
-    if (WAKE_RE.test(text) && performance.now() - lastWake > 3000) { lastWake = performance.now(); onWake(); }
+    if (listenMode === 'wake') {
+      if (WAKE_RE.test(text) && performance.now() - lastWake > 3000) { lastWake = performance.now(); onWake(); }
+    } else if (listenMode === 'answer' && convo.active && fin.trim() && !speaking) {
+      handleAnswer(fin.trim());
+    }
   };
   rec.onerror = e => {
+    if (e.error === 'language-not-supported') siRecFail = true;
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
       wantListen = false;
       statusEl.textContent = 'Mic permission naha. "Hey Vector (tap)" button eka use karanna';
@@ -243,7 +363,11 @@ function buildRec() {
 function startListening() {
   if (!SR || !wantListen || recRunning || speaking) return;
   if (!rec) buildRec();
-  try { rec.start(); statusEl.textContent = '👂 "Hey Vector" kiyanna...'; } catch (e) {}
+  rec.lang = (listenMode === 'answer' && langSel.value === 'si' && !siRecFail) ? 'si-LK' : 'en-US';
+  try {
+    rec.start();
+    statusEl.textContent = listenMode === 'answer' ? '🎙️ Oyage uththaraya kiyanna, mama ahan inne...' : '👂 "Hey Vector" kiyanna...';
+  } catch (e) {}
 }
 function pauseListening() {
   if (rec && recRunning) { try { rec.abort(); } catch (e) {} }
@@ -254,6 +378,47 @@ function resumeListeningSoon(ms) {
   resumeTimer = setTimeout(() => { resumeTimer = null; if (!speaking) startListening(); }, ms);
 }
 
+function currentEmotion() {
+  if (!(faceSeen || performance.now() - lastFace < 4000)) return null;
+  let top = 'neutral', v = -1;
+  for (const k of Object.keys(smoothed)) if (smoothed[k] > v) { v = smoothed[k]; top = k; }
+  return top;
+}
+function endConvo() {
+  convo.active = false; convo.ending = false; convo.pending = null;
+  clearTimeout(answerTimer);
+  listenMode = 'wake';
+}
+function armAnswerTimer(ms) {
+  clearTimeout(answerTimer);
+  answerTimer = setTimeout(() => {
+    if (convo.active && listenMode === 'answer' && !speaking) {
+      convo.ending = true;
+      speakText(pick(DIALOG[effectiveLang()].silence), 'neutral');
+    }
+  }, ms);
+}
+function afterSpeech(ms) {
+  if (convo.active && convo.ending) endConvo();
+  if (convo.active) { listenMode = 'answer'; armAnswerTimer(ms + 12000); }
+  else listenMode = 'wake';
+  resumeListeningSoon(ms);
+}
+function handleAnswer(text) {
+  listenMode = 'reply';                 // ignore further results until Vector has replied
+  clearTimeout(answerTimer);
+  pauseListening();
+  resumeListeningSoon(15000);
+  const now = performance.now();
+  const emo = currentEmotion() || convo.lastEmo || 'neutral';
+  convo.lastEmo = emo;
+  const r = composeReply(effectiveLang(), text, emo, convo);
+  convo.ending = r.end;
+  heardEl.textContent = 'Heard: "' + text.slice(0, 50) + '" → ' + emo;
+  forcedEmotion = r.kind === 'neutral' ? 'neutral' : r.kind; forcedUntil = now + 6000;
+  setTimeout(() => speakText(r.line, r.kind), 350);
+}
+
 function onWake() {
   const now = performance.now();
   pauseListening();
@@ -261,18 +426,15 @@ function onWake() {
   chime();
 
   let emo;
-  if (faceSeen || now - lastFace < 2000) {
-    let top = 'neutral', v = -1;
-    for (const k of Object.keys(smoothed)) if (smoothed[k] > v) { v = smoothed[k]; top = k; }
-    emo = top;
-  } else {
-    emo = 'noface';
-  }
+  emo = currentEmotion() || 'noface';
   heardEl.textContent = 'Hey Vector! → ' + (emo === 'noface' ? 'mukha penne naha' : emo);
   statusEl.textContent = '🤖 Vector awulai!';
   forcedEmotion = emo === 'noface' ? 'surprised' : emo;
   forcedUntil = now + 6000;
   blinkStart = now;
+  convo.active = emo !== 'noface';
+  convo.turns = 0; convo.ending = false; convo.pending = null; convo.jokeDone = false; convo.lastEmo = emo === 'noface' ? 'neutral' : emo;
+  listenMode = 'wake';
   setTimeout(() => speak(emo), 450);
 }
 
@@ -309,7 +471,7 @@ startBtn.onclick = async () => {
     }
     statusEl.textContent = 'Vector awulai! Mukha camera ekata pennala "Hey Vector" kiyanna 🙂';
     switchBtn.disabled = false;
-    wakeBtn.disabled = false;
+    wakeBtn.disabled = false; gpuBtn.disabled = false;
     if (!SR) { wakeEl.checked = false; wakeEl.disabled = true; heardEl.textContent = 'Me browser eke voice wake support naha, button eka use karanna'; }
     wantListen = wakeEl.checked && !!SR;
     speak('greet');                     // also unlocks speech on mobile
@@ -330,18 +492,47 @@ switchBtn.onclick = async () => {
 showcamEl.onchange = () => video.classList.toggle('hidden', !showcamEl.checked);
 
 // ================= Emotion detection =================
+const snap = document.createElement('canvas');
+const snapCtx = snap.getContext('2d');
+let noFaceCount = 0, runs = 0, usingCpu = false, lastErr = '';
+
+async function setDetectorBackend(name) {
+  try {
+    await faceapi.tf.setBackend(name);
+    await faceapi.tf.ready();
+    usingCpu = name === 'cpu';
+    gpuBtn.textContent = 'Detector: ' + (usingCpu ? 'CPU' : 'GPU');
+    noFaceCount = 0;
+  } catch (e) { lastErr = 'backend: ' + (e.message || e); }
+}
+gpuBtn.onclick = () => setDetectorBackend(usingCpu ? 'webgl' : 'cpu');
+
 async function detectLoop() {
-  const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+  const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 320, scoreThreshold: 0.3 });
   while (running) {
+    let found = false;
     if (video.readyState >= 2 && video.videoWidth > 0) {
       try {
-        const r = await faceapi.detectSingleFace(video, opts).withFaceExpressions();
+        if (snap.width !== video.videoWidth || snap.height !== video.videoHeight) {
+          snap.width = video.videoWidth; snap.height = video.videoHeight;
+        }
+        snapCtx.drawImage(video, 0, 0);
+        const r = await faceapi.detectSingleFace(snap, opts).withFaceExpressions();
+        runs++;
+        found = !!r;
         handleResult(r, performance.now());
+        noFaceCount = r ? 0 : noFaceCount + 1;
+        if (!usingCpu && noFaceCount === 70) {          // ~10 s without a face: maybe the GPU path is broken on this phone
+          statusEl.textContent = 'Mukha hamba wenne naha, CPU detector eka try karanawa...';
+          await setDetectorBackend('cpu');
+        }
       } catch (e) {
-        statusEl.textContent = 'Detect error: ' + (e.message || e);
+        lastErr = (e.message || String(e)).slice(0, 80);
         await sleep(500);
       }
     }
+    let be = '?'; try { be = faceapi.tf.getBackend(); } catch (e) {}
+    dbgEl.textContent = 'runs ' + runs + ' | face ' + (found ? 'yes' : 'no') + ' | ' + be + ' | ' + video.videoWidth + 'x' + video.videoHeight + (lastErr ? ' | err: ' + lastErr : '');
     await sleep(100);
   }
 }
