@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Leaf AI Trainer</title>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<style>
+  body { margin: 0; font-family: system-ui, sans-serif; background: #0f1411; color: #e6f2ea; text-align: center; padding-bottom: 50px; }
+  h1 { font-size: 1.2rem; margin: 14px 0 4px; }
+  h2 { font-size: 1rem; margin: 18px 0 6px; color: #8fe3a6; }
+  #status { font-size: .85rem; opacity: .85; min-height: 1.2em; padding: 0 10px; }
+  #result { font-size: 1.5rem; font-weight: 700; color: #6dff9a; min-height: 2.4rem; margin: 6px 0; padding: 0 8px; }
+  button, label.btn { display: inline-block; margin: 4px; padding: 9px 14px; font-size: .92rem; border: 0; border-radius: 8px; background: #2f7a4f; color: #fff; touch-action: manipulation; }
+  button.blue, label.blue { background: #3567c9; }
+  button.sec { background: #3b4a42; }
+  button.danger { background: #a33; }
+  button.big { font-size: 1.05rem; padding: 12px 22px; background: #c9852f; }
+  button:disabled { opacity: .4; }
+  input[type=file] { display: none; }
+  #wrap { position: relative; width: 100%; max-width: 340px; margin: 6px auto 0; }
+  video { width: 100%; max-height: 30vh; object-fit: cover; display: block; border-radius: 8px; background: #000; }
+  #stickycam { position: sticky; top: 0; z-index: 10; background: #0f1411; padding: 4px 0 8px; box-shadow: 0 6px 10px rgba(0,0,0,.55); }
+  #recbadge { position: absolute; left: 8px; top: 8px; background: rgba(210,20,20,.92); color: #fff; font-size: .8rem; font-weight: 700; padding: 3px 9px; border-radius: 12px; display: none; }
+  button.recording { background: #d11; animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { opacity: .65; } }
+  #bars, #classes, #report { width: 92%; max-width: 480px; margin: 8px auto; text-align: left; }
+  .row { margin: 5px 0; font-size: .9rem; }
+  .track { height: 11px; background: #2a332d; border-radius: 6px; overflow: hidden; margin-top: 2px; }
+  .fill { height: 100%; width: 0; background: #3567c9; }
+  .fill.top { background: #6dff9a; }
+  .card { background: #18211b; border-radius: 10px; padding: 10px; margin: 8px 0; }
+  .head { display: flex; justify-content: space-between; align-items: center; font-weight: 600; }
+  .count { font-weight: 400; opacity: .7; font-size: .82rem; }
+  .hold { user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; }
+  #newName { padding: 9px; font-size: .95rem; border-radius: 8px; border: 1px solid #3b4a42; background: #18211b; color: #e6f2ea; width: 45%; max-width: 200px; }
+  #report { background: #18211b; border-radius: 10px; padding: 10px; font-size: .85rem; white-space: pre-line; display: none; }
+  #prog { height: 10px; background: #2a332d; border-radius: 5px; overflow: hidden; width: 80%; max-width: 380px; margin: 8px auto; display: none; }
+  #progfill { height: 100%; width: 0; background: #c9852f; }
+  #thumb { border-radius: 8px; display: none; margin: 6px auto; }
+  .hint { font-size: .8rem; opacity: .65; margin: 8px 14px; text-align: left; max-width: 480px; margin-left: auto; margin-right: auto; }
+  label.chk { font-size: .85rem; margin: 0 6px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<h1>🌿 Leaf AI Trainer</h1>
+<div id="status">AI engine eka load wenawa...</div>
+<div id="stickycam">
+  <div id="result"></div>
+  <div>
+    <button id="camBtn" class="blue">Start Camera</button>
+    <button id="switchBtn" class="blue" disabled>Switch Camera</button>
+    <label class="chk"><input type="checkbox" id="live" checked> Live predict</label>
+  </div>
+  <div id="wrap"><video id="video" autoplay playsinline muted></video><div id="recbadge"></div></div>
+</div>
+<div id="bars"></div>
+
+<h2>1. Classes hadanna</h2>
+<div>
+  <button class="sec" id="presetId">Preset: Pepper leaf ID</button>
+  <button class="sec" id="presetHealth">Preset: Health check</button>
+</div>
+<div style="margin:8px 0">
+  <input id="newName" placeholder="Class name">
+  <button id="addClass">+ Add class</button>
+</div>
+<div id="classes"></div>
+
+<h2>2. Train karanna</h2>
+<div>
+  <label class="chk"><input type="checkbox" id="aug" checked> Photos x4 augment (rotate/flip)</label>
+</div>
+<button class="big" id="trainBtn" disabled>🧠 Train model</button>
+<div id="prog"><div id="progfill"></div></div>
+<div id="report"></div>
+
+<h2>3. Test karanna (photo ekakin)</h2>
+<div class="hint" style="text-align:center">Camera eken live test karanna uda camera eka balanna (Live predict).</div>
+<div>
+  <label class="btn blue">🖼 Test a photo<input type="file" id="testFile" accept="image/*"></label>
+</div>
+<canvas id="thumb" width="112" height="112"></canvas>
+
+<h2>4. Save / Load</h2>
+<div>
+  <button class="sec" id="saveBtn">💾 Save</button>
+  <button class="sec" id="loadBtn">📂 Load</button>
+  <button class="danger" id="resetBtn">Reset all</button>
+</div>
+<div class="hint">
+<b>Record:</b> class ekaka <b>⏺ Record</b> press karala object eka camera ekata pennanna, angles/light maru karamin. Iwara unama <b>⏹ Stop</b> press karanna (auto stop: frames 200ka).<br><br><b>Tips:</b> class ekakata <b>photos 50-100+</b> gannna: wena wena light (ඉර / සෙවන / ගෙය ඇතුළත), angles, backgrounds, leaf eke dekama passa, tharuna / ගොඩක් paraana leaves. <b>"Other leaf"</b> saha <b>"Not a leaf"</b> class ekak nathnam model eka dena podi ekakma mulu lokayatama "pepper leaf" kiyanawa. Train karapu photos wala nemei, <b>aluth photos</b> walin test karanna.<br><br>
+Roga (disease) check eka <b>godak walata guess ekak</b> witharai. Eka agri officer kenek / Export Agriculture Department eke advice walata pahala nowe.
+</div>
+
+<script>
+// <TRAIN>
+function shuffle(a) {
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+// samples: [{label, group, emb: Float32Array}]  (copies of the same photo share a group)
+async function trainHead(samples, classes, epochs, onEpoch) {
+  const labels = classes.filter(c => samples.some(s => s.label === c));
+  if (labels.length < 2) throw new Error('Class 2k hari wadi karanna one (samples tika ekka)');
+
+  // Hold out whole photos (all augmented copies together) for validation, so the accuracy is honest
+  const groupsOf = {};
+  labels.forEach(l => groupsOf[l] = new Set());
+  samples.forEach(s => { if (groupsOf[s.label]) groupsOf[s.label].add(s.group); });
+  const valGroups = new Set();
+  for (const l of labels) {
+    const gs = shuffle([...groupsOf[l]]);
+    const nVal = gs.length >= 5 ? Math.max(1, Math.round(gs.length * 0.2)) : 0;
+    gs.slice(0, nVal).forEach(g => valGroups.add(g));
+  }
+  const use = samples.filter(s => groupsOf[s.label]);
+  const tr = shuffle(use.filter(s => !valGroups.has(s.group)));
+  const va = use.filter(s => valGroups.has(s.group));
+  const D = tr[0].emb.length, C = labels.length;
+
+  const toX = arr => {
+    const f = new Float32Array(arr.length * D);
+    arr.forEach((s, i) => f.set(s.emb, i * D));
+    return tf.tensor2d(f, [arr.length, D]);
+  };
+  const toY = arr => tf.oneHot(tf.tensor1d(arr.map(s => labels.indexOf(s.label)), 'int32'), C);
+
+  const cnt = new Array(C).fill(0);
+  tr.forEach(s => cnt[labels.indexOf(s.label)]++);
+  const classWeight = {};
+  cnt.forEach((n, i) => classWeight[i] = n ? tr.length / (C * n) : 1);
+
+  const model = tf.sequential();
+  model.add(tf.layers.dense({ inputShape: [D], units: 128, activation: 'relu' }));
+  model.add(tf.layers.dropout({ rate: 0.3 }));
+  model.add(tf.layers.dense({ units: C, activation: 'softmax' }));
+  model.compile({ optimizer: tf.train.adam(0.001), loss: 'categoricalCrossentropy', metrics: ['accuracy'] });
+
+  const xs = toX(tr), ys = toY(tr);
+  let xv = null, yv = null;
+  if (va.length) { xv = toX(va); yv = toY(va); }
+
+  let lastLogs = {};
+  await model.fit(xs, ys, {
+    epochs, batchSize: 16, shuffle: true, classWeight,
+    callbacks: { onEpochEnd: async (ep, logs) => { lastLogs = logs; if (onEpoch) await onEpoch(ep + 1, epochs, logs); } }
+  });
+
+  // honest evaluation on photos the model never trained on
+  const per = labels.map(l => ({ label: l, n: 0, ok: 0, confused: {} }));
+  let valAcc = null;
+  if (xv) {
+    const pred = tf.tidy(() => model.predict(xv).argMax(-1).dataSync());
+    let ok = 0;
+    va.forEach((s, i) => {
+      const t = labels.indexOf(s.label), p = pred[i];
+      per[t].n++;
+      if (p === t) { ok++; per[t].ok++; }
+      else per[t].confused[labels[p]] = (per[t].confused[labels[p]] || 0) + 1;
+    });
+    valAcc = ok / va.length;
+  }
+  const trainAcc = (lastLogs.acc ?? lastLogs.accuracy ?? null);
+  xs.dispose(); ys.dispose(); if (xv) { xv.dispose(); yv.dispose(); }
+  return { model, labels, report: { trainAcc, valAcc, nTrain: tr.length, nVal: va.length, per } };
+}
+// </TRAIN>
+
+// ================= App =================
+const $ = id => document.getElementById(id);
+const video = $('video'), statusEl = $('status'), resultEl = $('result'), barsEl = $('bars');
+const classesEl = $('classes'), reportEl = $('report'), thumb = $('thumb');
+const trainBtn = $('trainBtn'), camBtn = $('camBtn'), switchBtn = $('switchBtn');
+const augEl = $('aug'), liveEl = $('live'), nameEl = $('newName');
+const prog = $('prog'), progfill = $('progfill'), badge = $('recbadge');
+
+let net = null, stream = null, facing = 'environment', camRunning = false;
+let classes = [], samples = [], groupCounter = 1;
+let head = null, headLabels = [], ui = {};
+
+const work = document.createElement('canvas');
+work.width = work.height = 224;
+const wctx = work.getContext('2d', { willReadFrequently: true });
+const V0 = { rot: 0, flip: false };
+const VARIANTS = [V0, { rot: 0, flip: true }, { rot: 1, flip: false }, { rot: 3, flip: true }];
+
+// center-crop to a square, optionally rotate/flip (augmentation), into the 224x224 work canvas
+function drawCrop(src, sw, sh, v) {
+  wctx.save();
+  wctx.fillStyle = '#000'; wctx.fillRect(0, 0, 224, 224);
+  wctx.translate(112, 112);
+  if (v.flip) wctx.scale(-1, 1);
+  wctx.rotate(v.rot * Math.PI / 2);
+  const s = Math.min(sw, sh);
+  wctx.drawImage(src, (sw - s) / 2, (sh - s) / 2, s, s, -112, -112, 224, 224);
+  wctx.restore();
+  return work;
+}
+function embedCanvas(c) {
+  const t = tf.tidy(() => net.infer(c, true));
+  const a = new Float32Array(t.dataSync());
+  t.dispose();
+  return a;
+}
+
+// ---------- classes UI ----------
+function groupsOf(label) { return new Set(samples.filter(s => s.label === label).map(s => s.group)).size; }
+function refreshCounts() {
+  classes.forEach(c => { if (ui[c]) ui[c].count.textContent = groupsOf(c) + ' captures'; });
+  const withData = classes.filter(c => samples.some(s => s.label === c)).length;
+  trainBtn.disabled = !(net && withData >= 2);
+}
+
+function renderClasses() {
+  stopRecord();
+  classesEl.innerHTML = '';
+  ui = {};
+  classes.forEach(name => {
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.innerHTML =
+      '<div class="head"><span class="nm"></span><span class="count"></span></div>' +
+      '<div><button class="rec">⏺ Record</button>' +
+      '<label class="btn blue">🖼 Add photos<input type="file" accept="image/*" multiple></label>' +
+      '<button class="sec clr">Clear</button><button class="danger del">🗑</button></div>';
+    card.querySelector('.nm').textContent = name;
+    ui[name] = { count: card.querySelector('.count'), rec: card.querySelector('.rec') };
+    ui[name].rec.onclick = () => toggleRecord(name);
+
+    const input = card.querySelector('input[type=file]');
+    input.onchange = () => { const files = [...input.files]; input.value = ''; addPhotos(name, files); };
+
+    card.querySelector('.clr').onclick = () => { samples = samples.filter(s => s.label !== name); refreshCounts(); };
+    card.querySelector('.del').onclick = () => {
+      samples = samples.filter(s => s.label !== name);
+      classes = classes.filter(c => c !== name);
+      renderClasses();
+    };
+    classesEl.appendChild(card);
+  });
+  refreshCounts();
+}
+
+function addClass(n) {
+  n = n.trim();
+  if (!n || classes.includes(n)) return;
+  classes.push(n);
+}
+$('addClass').onclick = () => { addClass(nameEl.value); nameEl.value = ''; renderClasses(); };
+$('presetId').onclick = () => { ['Black pepper leaf', 'Other leaf', 'Not a leaf'].forEach(addClass); renderClasses(); };
+$('presetHealth').onclick = () => { ['Healthy leaf', 'Leaf spots', 'Yellowing', 'Dry / wilting'].forEach(addClass); renderClasses(); };
+
+// ---------- collecting samples ----------
+const MAX_FRAMES = 200;           // auto-stop (about 30 seconds)
+const REC_INTERVAL = 150;         // ms between frames
+let recLabel = null, recTimer = null, recCount = 0, holdFrames = 0, holdGroup = 0;
+
+function setRecUI() {
+  Object.keys(ui).forEach(n => {
+    const on = recLabel === n;
+    ui[n].rec.textContent = on ? '⏹ Stop' : '⏺ Record';
+    ui[n].rec.classList.toggle('recording', on);
+  });
+  badge.style.display = recLabel ? 'block' : 'none';
+  badge.textContent = recLabel ? '● REC  ' + recLabel + '  ' + recCount : '';
+}
+
+async function toggleRecord(name) {
+  if (recLabel === name) { stopRecord(); return; }
+  if (recLabel) stopRecord();
+  if (!net) { statusEl.textContent = 'AI engine eka load wenawa, tikak inna'; return; }
+  if (!camRunning) {
+    try {
+      await openCamera();
+      camBtn.disabled = true; switchBtn.disabled = false;
+    } catch (e) { statusEl.textContent = 'Camera error: ' + (e.message || e); return; }
+  }
+  recLabel = name; recCount = 0; holdFrames = 0; holdGroup = groupCounter++;
+  addFrame(name);
+  recTimer = setInterval(() => addFrame(name), REC_INTERVAL);
+  setRecUI();
+  statusEl.textContent = '⏺ Record wenawa: "' + name + '" (object eka angles walin wenas karala pennanna)';
+}
+
+function stopRecord() {
+  if (recTimer) { clearInterval(recTimer); recTimer = null; }
+  if (recLabel) statusEl.textContent = '⏹ Record nawaththuwa (' + recCount + ' frames, "' + recLabel + '")';
+  recLabel = null;
+  setRecUI();
+}
+
+function addFrame(label) {
+  if (video.readyState < 2) return;
+  if (holdFrames > 0 && holdFrames % 12 === 0) holdGroup = groupCounter++;   // burst of ~12 frames = one "capture"
+  holdFrames++; recCount++;
+  drawCrop(video, video.videoWidth, video.videoHeight, V0);
+  samples.push({ label, group: holdGroup, emb: embedCanvas(work) });
+  refreshCounts();
+  setRecUI();
+  if (recCount >= MAX_FRAMES) stopRecord();
+}
+
+async function addPhotos(label, files) {
+  if (!net) { statusEl.textContent = 'AI engine eka load wenawa, tikak inna'; return; }
+  const variants = augEl.checked ? VARIANTS : [V0];
+  let i = 0;
+  for (const f of files) {
+    i++;
+    statusEl.textContent = 'Photo ' + i + '/' + files.length + ' process karanawa...';
+    try {
+      const bmp = await createImageBitmap(f);
+      const g = groupCounter++;
+      for (const v of variants) {
+        drawCrop(bmp, bmp.width, bmp.height, v);
+        samples.push({ label, group: g, emb: embedCanvas(work) });
+      }
+      bmp.close();
+    } catch (e) { console.error(e); }
+    refreshCounts();
+    await tf.nextFrame();
+  }
+  statusEl.textContent = files.length + ' photos add una ✅  (' + label + ')';
+}
+
+// ---------- training ----------
+trainBtn.onclick = async () => {
+  try {
+    trainBtn.disabled = true;
+    prog.style.display = 'block'; progfill.style.width = '0';
+    reportEl.style.display = 'none';
+    statusEl.textContent = 'Train wenawa... (phone eka thiyenna, tab eka wahanna epa)';
+    const r = await trainHead(samples, classes, 40, async (ep, E, logs) => {
+      progfill.style.width = Math.round(ep / E * 100) + '%';
+      statusEl.textContent = 'Train wenawa: epoch ' + ep + '/' + E + '  (acc ' + Math.round((logs.acc ?? logs.accuracy ?? 0) * 100) + '%)';
+      await tf.nextFrame();
+    });
+    if (head) head.dispose();
+    head = r.model; headLabels = r.labels;
+    buildBars(headLabels);
+    showReport(r.report);
+    statusEl.textContent = 'Train iwarai ✅ dan test karanna';
+  } catch (e) {
+    statusEl.textContent = 'Train error: ' + (e.message || e);
+  }
+  prog.style.display = 'none';
+  refreshCounts();
+};
+
+function showReport(rep) {
+  const pct = v => v == null ? '-' : Math.round(v * 100) + '%';
+  let t = 'Training accuracy: ' + pct(rep.trainAcc) + '  (samples ' + rep.nTrain + ')\n';
+  if (rep.nVal) {
+    t += 'TEST accuracy (model eka kalin nodakapu photos): ' + pct(rep.valAcc) + '  (samples ' + rep.nVal + ')\n\n';
+    rep.per.forEach(p => {
+      let line = '• ' + p.label + ': ' + (p.n ? Math.round(p.ok / p.n * 100) + '%' : '-') + ' (' + p.n + ')';
+      const conf = Object.entries(p.confused).sort((a, b) => b[1] - a[1])[0];
+      if (conf) line += '  ← "' + conf[0] + '" kiyala wala wadinawa';
+      t += line + '\n';
+    });
+    if (rep.valAcc < 0.85) t += '\n⚠️ Accuracy adui. Class ekakata photos wadi karanna, wena wena angle/light walin.';
+  } else {
+    t += '\n⚠️ Photos ikmanata kuduyi (class ekakata captures 5ta adui), nisa TEST accuracy eka balanna ba. Numbers trust karanna epa.';
+  }
+  reportEl.textContent = t;
+  reportEl.style.display = 'block';
+}
+
+// ---------- prediction ----------
+function buildBars(labels) {
+  barsEl.innerHTML = '';
+  labels.forEach(l => {
+    const row = document.createElement('div');
+    row.className = 'row';
+    row.innerHTML = '<span class="n"></span> <span class="p"></span><div class="track"><div class="fill"></div></div>';
+    row.querySelector('.n').textContent = l;
+    barsEl.appendChild(row);
+  });
+}
+function classify(canvas) {
+  return tf.tidy(() => head.predict(net.infer(canvas, true)).dataSync());
+}
+function showProbs(probs) {
+  const rows = barsEl.children;
+  let bi = 0;
+  probs.forEach((p, i) => { if (p > probs[bi]) bi = i; });
+  probs.forEach((p, i) => {
+    if (!rows[i]) return;
+    rows[i].querySelector('.p').textContent = Math.round(p * 100) + '%';
+    const f = rows[i].querySelector('.fill');
+    f.style.width = Math.round(p * 100) + '%';
+    f.classList.toggle('top', i === bi);
+  });
+  const pct = Math.round(probs[bi] * 100);
+  resultEl.textContent = probs[bi] >= 0.7 ? headLabels[bi] + ' (' + pct + '%)' : 'Not sure... (' + headLabels[bi] + ' ' + pct + '%)';
+}
+
+let lastLive = 0;
+function liveLoop(t) {
+  requestAnimationFrame(liveLoop);
+  if (!head || !camRunning || !liveEl.checked || video.readyState < 2 || t - lastLive < 250) return;
+  lastLive = t;
+  try {
+    drawCrop(video, video.videoWidth, video.videoHeight, V0);
+    showProbs(classify(work));
+  } catch (e) { statusEl.textContent = 'Predict error: ' + (e.message || e); }
+}
+
+$('testFile').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  if (!head) { statusEl.textContent = 'Mulin model eka train karanna (nathnam Load karanna)'; return; }
+  try {
+    const bmp = await createImageBitmap(f);
+    drawCrop(bmp, bmp.width, bmp.height, V0);
+    bmp.close();
+    thumb.style.display = 'block';
+    thumb.getContext('2d').drawImage(work, 0, 0, 112, 112);
+    showProbs(classify(work));
+  } catch (err) { statusEl.textContent = 'Photo error: ' + (err.message || err); }
+};
+
+// ---------- camera ----------
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } }, audio: false
+  });
+  video.srcObject = stream;
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+  camRunning = true;
+}
+camBtn.onclick = async () => {
+  try { camBtn.disabled = true; await openCamera(); switchBtn.disabled = false; statusEl.textContent = 'Camera on ✅'; }
+  catch (e) { statusEl.textContent = 'Camera error: ' + (e.message || e); camBtn.disabled = false; }
+};
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); } catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+
+// ---------- save / load (IndexedDB) ----------
+function idb() {
+  return new Promise((res, rej) => {
+    const r = indexedDB.open('leafdb', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+}
+async function idbSet(k, v) {
+  const db = await idb();
+  return new Promise((res, rej) => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = res; tx.onerror = () => rej(tx.error); });
+}
+async function idbGet(k) {
+  const db = await idb();
+  return new Promise((res, rej) => { const q = db.transaction('kv').objectStore('kv').get(k); q.onsuccess = () => res(q.result); q.onerror = () => rej(q.error); });
+}
+$('saveBtn').onclick = async () => {
+  try {
+    await idbSet('data', { classes, samples, headLabels, groupCounter });
+    if (head) await head.save('indexeddb://leaf-head');
+    statusEl.textContent = 'Saved ✅ (' + samples.length + ' samples' + (head ? ' + trained model' : '') + ')';
+  } catch (e) { statusEl.textContent = 'Save error: ' + (e.message || e); }
+};
+$('loadBtn').onclick = async () => {
+  try {
+    const d = await idbGet('data');
+    if (!d) { statusEl.textContent = 'Save karapu data naha'; return; }
+    classes = d.classes; samples = d.samples; headLabels = d.headLabels || []; groupCounter = d.groupCounter || 1;
+    head = null;
+    try { head = await tf.loadLayersModel('indexeddb://leaf-head'); buildBars(headLabels); } catch (e) {}
+    renderClasses();
+    statusEl.textContent = 'Loaded ✅ (' + samples.length + ' samples' + (head ? ', model ready' : '') + ')';
+  } catch (e) { statusEl.textContent = 'Load error: ' + (e.message || e); }
+};
+$('resetBtn').onclick = () => {
+  if (!confirm('Okkoma samples saha model eka delete karanawa. Hari da?')) return;
+  samples = []; classes = []; head = null; headLabels = [];
+  barsEl.innerHTML = ''; resultEl.textContent = ''; reportEl.style.display = 'none';
+  renderClasses();
+};
+
+// ---------- start ----------
+(async () => {
+  try {
+    net = await mobilenet.load({ version: 1, alpha: 1.0 });
+    statusEl.textContent = 'AI engine ready ✅  Classes hadala photos gannna';
+    refreshCounts();
+  } catch (e) {
+    statusEl.textContent = 'AI engine load wenne naha: ' + (e.message || e);
+  }
+})();
+renderClasses();
+requestAnimationFrame(liveLoop);
+</script>
+</body>
+</html>
