@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Little Vector</title>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/dist/face-api.js"></script>
+<style>
+  html, body { margin: 0; background: #000; color: #dff; font-family: system-ui, sans-serif; text-align: center; }
+  #status { font-size: .8rem; opacity: .7; padding: 8px 10px 0; min-height: 1.2em; }
+  #stage { position: relative; width: 100%; height: 46vh; min-height: 240px; max-height: 420px; margin-top: 4px; }
+  #face { width: 100%; height: 100%; display: block; touch-action: manipulation; }
+  #preview { position: absolute; right: 8px; bottom: 8px; width: 84px; height: auto; border-radius: 8px; opacity: .85; border: 1px solid #234; background: #000; }
+  #preview.mirror { transform: scaleX(-1); }
+  #preview.hidden { display: none; }
+  #sub { min-height: 3em; padding: 6px 16px; font-size: 1.05rem; color: #8fe9ff; }
+  #emo { font-size: .9rem; opacity: .8; min-height: 1.3em; }
+  .controls { padding: 6px 10px 24px; }
+  button { margin: 4px; padding: 10px 16px; font-size: .95rem; border: 0; border-radius: 10px; background: #1b6b86; color: #fff; }
+  button:disabled { opacity: .4; }
+  select { padding: 8px; border-radius: 8px; background: #112; color: #dff; border: 1px solid #346; font-size: .9rem; }
+  .row { margin: 8px 0; font-size: .88rem; }
+  input[type=range] { width: 140px; vertical-align: middle; }
+  label { margin: 0 6px; white-space: nowrap; }
+</style>
+</head>
+<body>
+<div id="status">Start button eka thiyanna</div>
+<div id="stage">
+  <canvas id="face"></canvas>
+  <video id="preview" autoplay playsinline muted></video>
+</div>
+<div id="emo"></div>
+<div id="sub"></div>
+<div class="controls">
+  <button id="start">▶ Wake up Vector</button>
+  <button id="switch" disabled>Switch Camera</button>
+  <div class="row">
+    <label>Language
+      <select id="lang"><option value="en">English</option><option value="si">සිංහල</option></select>
+    </label>
+    <label>Cute pitch <input type="range" id="cute" min="0.8" max="1.9" step="0.05" value="1.6"></label>
+  </div>
+  <div class="row">
+    <label><input type="checkbox" id="mute"> Mute</label>
+    <label><input type="checkbox" id="showcam" checked> Camera preview</label>
+  </div>
+</div>
+
+<script>
+const $ = id => document.getElementById(id);
+const faceCv = $('face'), ctx = faceCv.getContext('2d');
+const stage = $('stage'), statusEl = $('status'), subEl = $('sub'), emoEl = $('emo');
+const startBtn = $('start'), switchBtn = $('switch'), langSel = $('lang'), cuteEl = $('cute');
+const muteEl = $('mute'), showcamEl = $('showcam');
+
+// The same video element is the detector input and the small corner preview
+const video = $('preview');
+video.muted = true;
+
+const MODEL_URL = 'https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.13/model/';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+
+// ================= Emotions =================
+const EMOJI = { happy: '😊', sad: '😢', angry: '😠', surprised: '😲', fearful: '😨', disgusted: '🤢', neutral: '😐' };
+
+const LINES = {
+  en: {
+    greet:     ["Hi! I'm Vector! Nice to meet you."],
+    happy:     ["Yay! You look so happy! That makes me happy too!", "Hehe! What a lovely smile!", "Wow, your smile is so bright!"],
+    sad:       ["Aww, why the sad face? I'm right here with you.", "Don't be sad, friend. Sending you a big robot hug!", "It's okay. Everything will be fine."],
+    angry:     ["Uh oh, someone looks grumpy. Take a deep breath with me.", "Oh no! Did something upset you?", "Grr! Don't be mad. Let's be friends!"],
+    surprised: ["Whoa! Did I surprise you?", "Ooh! What happened?", "Wow! Your eyes are so big!"],
+    fearful:   ["Don't be scared! I will protect you!", "Eek! What's wrong? You are safe with me."],
+    disgusted: ["Eww! What is that?", "Yuck! Did something smell funny?"],
+    neutral:   ["Hello! Do you want to play with me?", "Beep boop! I'm watching you, hehe.", "Hi there! What are we doing today?"],
+    poke:      ["Hehe! That tickles!", "Beep boop! Hello!", "Hey! Do it again!"]
+  },
+  si: {
+    greet:     ["ආයුබෝවන්! මම වෙක්ටර්! ඔයාව මුණගැහුණු එක සතුටුයි."],
+    happy:     ["ආයුබෝවන්! ඔයා හරිම සතුටින් ඉන්නේ! මටත් සතුටුයි!", "හෙහේ! ඔයාගේ හිනාව හරිම ලස්සනයි!"],
+    sad:       ["අනේ, ඇයි මේ දුකෙන්? මම ඔයා ළඟමයි ඉන්නේ.", "දුක් වෙන්න එපා යාළුවෝ! මම ලොකු බදාගැනීමක් එවනවා!"],
+    angry:     ["අයියෝ, කවුරුහරි කේන්තියෙන් වගේ. මාත් එක්ක ගැඹුරු හුස්මක් ගන්න.", "අනේ, මොකක්ද වුණේ? කේන්ති ගන්න එපා, අපි යාළුවෝ නේද!"],
+    surprised: ["ඔහ්! මම ඔයාට පුදුම කළාද?", "වාව්! මොකක්ද වුණේ?"],
+    fearful:   ["බය වෙන්න එපා! මම ඔයාව බලාගන්නම්!", "ඔයා ආරක්ෂිතයි, මම ඉන්නවා!"],
+    disgusted: ["ඒයි! මොකක්ද ඒ? පිළිකුලයි!", "ඉයු! මොකක්හරි නරක ගඳක්ද?"],
+    neutral:   ["හායි! අපි සෙල්ලම් කරමුද?", "බීප් බූප්! මම ඔයාව බලාගෙන ඉන්නේ, හෙහේ."],
+    poke:      ["හෙහේ! ඒකෙන් කිති කවනවා!", "බීප් බූප්! හායි!"]
+  }
+};
+// pitch offset and speaking rate per emotion (cute baseline comes from the slider)
+const VOICE = {
+  happy:     { off: +0.35, rate: 1.15 },
+  surprised: { off: +0.40, rate: 1.25 },
+  neutral:   { off: 0,     rate: 1.05 },
+  fearful:   { off: +0.10, rate: 1.15 },
+  disgusted: { off: -0.10, rate: 1.00 },
+  angry:     { off: -0.25, rate: 1.00 },
+  sad:       { off: -0.45, rate: 0.85 },
+  greet:     { off: +0.2,  rate: 1.05 },
+  poke:      { off: +0.4,  rate: 1.25 }
+};
+
+// ================= Eye poses =================
+const POSE = {
+  neutral:   { h: 1.00, w: 1.00, cover: 0.00, slope:  0.00, cheek: 0.0, round: 0.30, blush: 0.0 },
+  happy:     { h: 0.90, w: 1.05, cover: 0.00, slope:  0.00, cheek: 0.7, round: 0.35, blush: 0.9 },
+  sad:       { h: 0.95, w: 0.95, cover: 0.18, slope: -0.30, cheek: 0.0, round: 0.30, blush: 0.0 },
+  angry:     { h: 0.90, w: 1.05, cover: 0.20, slope:  0.30, cheek: 0.0, round: 0.20, blush: 0.0 },
+  surprised: { h: 1.20, w: 1.15, cover: 0.00, slope:  0.00, cheek: 0.0, round: 0.50, blush: 0.0 },
+  fearful:   { h: 1.10, w: 0.95, cover: 0.05, slope: -0.18, cheek: 0.0, round: 0.40, blush: 0.0 },
+  disgusted: { h: 0.75, w: 1.05, cover: 0.30, slope:  0.10, cheek: 0.2, round: 0.25, blush: 0.0 },
+  sleepy:    { h: 0.80, w: 1.00, cover: 0.55, slope:  0.00, cheek: 0.0, round: 0.30, blush: 0.0 }
+};
+const cur = Object.assign({}, POSE.neutral);
+
+// ================= State =================
+let cw = 300, ch = 300;
+let stream = null, facing = 'user', running = false, modelsReady = false;
+let faceSeen = false, lastFace = 0, faceX = 0.5, faceY = 0.5;
+let smoothed = { neutral: 1, happy: 0, sad: 0, angry: 0, fearful: 0, disgusted: 0, surprised: 0 };
+let cand = 'neutral', candSince = 0, displayEmotion = 'neutral';
+let lastSpokenEmotion = null, lastSpeakAt = 0, speaking = false;
+let forcedEmotion = null, forcedUntil = 0;
+let gx = 0, gy = 0, wanderX = 0, wanderY = 0, nextWander = 0;
+let nextBlink = 2000, blinkStart = -1;
+
+function resize() {
+  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const r = stage.getBoundingClientRect();
+  cw = r.width; ch = r.height;
+  faceCv.width = Math.round(cw * dpr); faceCv.height = Math.round(ch * dpr);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+}
+window.addEventListener('resize', resize);
+
+// ================= Speech =================
+let voices = [];
+function loadVoices() { if ('speechSynthesis' in window) voices = speechSynthesis.getVoices(); }
+if ('speechSynthesis' in window) { loadVoices(); speechSynthesis.onvoiceschanged = loadVoices; }
+
+function pickVoice(lang) {
+  const prefs = lang === 'si' ? ['si'] : ['en-us', 'en-gb', 'en'];
+  for (const p of prefs) {
+    const v = voices.find(v => v.lang.toLowerCase().replace('_', '-').startsWith(p));
+    if (v) return v;
+  }
+  return null;
+}
+let siWarned = false;
+function effectiveLang() {
+  let lang = langSel.value;
+  if (lang === 'si' && !pickVoice('si')) {
+    if (!siWarned) { statusEl.textContent = 'Phone eke Sinhala voice naha, English use karanawa'; siWarned = true; }
+    lang = 'en';
+  }
+  return lang;
+}
+const pick = arr => arr[Math.floor(Math.random() * arr.length)];
+
+function speak(kind) {
+  const lang = effectiveLang();
+  const text = pick(LINES[lang][kind]);
+  subEl.textContent = text;
+  const cfg = VOICE[kind] || VOICE.neutral;
+  lastSpeakAt = performance.now();
+  if (muteEl.checked || !('speechSynthesis' in window)) { setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 4000); return; }
+  try {
+    speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    const voice = pickVoice(lang);
+    u.lang = voice ? voice.lang : (lang === 'si' ? 'si-LK' : 'en-US');
+    if (voice) u.voice = voice;
+    u.pitch = clamp(Number(cuteEl.value) + cfg.off, 0.1, 2);
+    u.rate = cfg.rate;
+    u.onstart = () => { speaking = true; };
+    u.onend = u.onerror = () => { speaking = false; setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 2500); };
+    speaking = true;
+    speechSynthesis.speak(u);
+    setTimeout(() => { speaking = false; }, 15000);   // safety
+  } catch (e) { speaking = false; }
+}
+
+// ================= Camera + models =================
+async function openCamera() {
+  if (stream) stream.getTracks().forEach(t => t.stop());
+  stream = await navigator.mediaDevices.getUserMedia({
+    video: { facingMode: { ideal: facing }, width: { ideal: 640 }, height: { ideal: 480 } },
+    audio: false
+  });
+  video.srcObject = stream;
+  video.classList.toggle('mirror', facing === 'user');
+  await new Promise(r => video.onloadedmetadata = r);
+  await video.play();
+}
+
+startBtn.onclick = async () => {
+  try {
+    startBtn.disabled = true;
+    if (!window.faceapi) throw new Error('face-api library load wenne naha (internet balanna)');
+    statusEl.textContent = 'Camera open karanawa...';
+    await openCamera();
+    if (!modelsReady) {
+      statusEl.textContent = 'Vector wahenawa... (models load wenawa)';
+      await faceapi.nets.tinyFaceDetector.loadFromUri(MODEL_URL);
+      await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
+      modelsReady = true;
+    }
+    statusEl.textContent = 'Vector awulai! Mukha camera ekata pennanna 🙂';
+    switchBtn.disabled = false;
+    speak('greet');                     // also unlocks speech on mobile
+    if (!running) { running = true; detectLoop(); }
+  } catch (e) {
+    statusEl.textContent = 'Error: ' + (e.message || e);
+    startBtn.disabled = false;
+  }
+};
+switchBtn.onclick = async () => {
+  switchBtn.disabled = true;
+  facing = facing === 'user' ? 'environment' : 'user';
+  try { await openCamera(); }
+  catch (e) { statusEl.textContent = 'Error: ' + e.message; facing = facing === 'user' ? 'environment' : 'user'; }
+  switchBtn.disabled = false;
+};
+showcamEl.onchange = () => video.classList.toggle('hidden', !showcamEl.checked);
+
+// ================= Emotion detection =================
+async function detectLoop() {
+  const opts = new faceapi.TinyFaceDetectorOptions({ inputSize: 224, scoreThreshold: 0.4 });
+  while (running) {
+    if (video.readyState >= 2 && video.videoWidth > 0) {
+      try {
+        const r = await faceapi.detectSingleFace(video, opts).withFaceExpressions();
+        handleResult(r, performance.now());
+      } catch (e) {
+        statusEl.textContent = 'Detect error: ' + (e.message || e);
+        await sleep(500);
+      }
+    }
+    await sleep(100);
+  }
+}
+
+function handleResult(r, now) {
+  if (!r) { faceSeen = false; return; }
+  faceSeen = true; lastFace = now;
+  const b = r.detection.box;
+  faceX = (b.x + b.width / 2) / video.videoWidth;
+  faceY = (b.y + b.height / 2) / video.videoHeight;
+
+  let top = 'neutral', topV = -1;
+  for (const k of Object.keys(smoothed)) {
+    smoothed[k] = smoothed[k] * 0.6 + (r.expressions[k] || 0) * 0.4;
+    if (smoothed[k] > topV) { topV = smoothed[k]; top = k; }
+  }
+  emoEl.textContent = EMOJI[top] + ' ' + top + ' ' + Math.round(topV * 100) + '%';
+
+  if (top !== cand) { cand = top; candSince = now; return; }
+  const held = now - candSince;
+  if (held > 350) displayEmotion = cand;
+  if (held > 1200 && !speaking) {
+    const gap = now - lastSpeakAt;
+    const minGap = cand === 'neutral' ? 15000 : 5000;
+    if (cand !== lastSpokenEmotion && gap > minGap) {
+      lastSpokenEmotion = cand;
+      speak(cand);
+    }
+  }
+}
+
+// ================= Poke =================
+faceCv.addEventListener('pointerdown', () => {
+  forcedEmotion = 'happy'; forcedUntil = performance.now() + 1400;
+  blinkStart = performance.now();
+  if (performance.now() - lastSpeakAt > 1500) speak('poke');
+});
+
+// ================= Rendering =================
+const eyeCv = document.createElement('canvas');
+const ec = eyeCv.getContext('2d');
+
+function rr(c, x, y, w, h, r) {
+  r = Math.min(r, w / 2, h / 2);
+  c.beginPath();
+  c.moveTo(x + r, y);
+  c.arcTo(x + w, y, x + w, y + h, r);
+  c.arcTo(x + w, y + h, x, y + h, r);
+  c.arcTo(x, y + h, x, y, r);
+  c.arcTo(x, y, x + w, y, r);
+  c.closePath();
+}
+
+function drawEye(cx, cy, ew, eh, isLeft, blinkScale, now) {
+  const w = ew * cur.w, h = eh * cur.h * blinkScale;
+  const EW = Math.ceil(ew * 1.7), EH = Math.ceil(eh * 1.8);
+  if (eyeCv.width !== EW || eyeCv.height !== EH) { eyeCv.width = EW; eyeCv.height = EH; }
+  ec.clearRect(0, 0, EW, EH);
+  const ox = EW / 2, oy = EH / 2;
+
+  ec.globalCompositeOperation = 'source-over';
+  ec.fillStyle = '#5de6ff';
+  rr(ec, ox - w / 2, oy - h / 2, w, h, cur.round * w);
+  ec.fill();
+
+  ec.globalCompositeOperation = 'destination-out';
+  ec.fillStyle = '#000';
+  // upper lid (angry / sad / sleepy)
+  const top = oy - h / 2;
+  const innerLow = top + h * (cur.cover + cur.slope);
+  const outerLow = top + h * (cur.cover - cur.slope);
+  const yL = isLeft ? outerLow : innerLow;
+  const yR = isLeft ? innerLow : outerLow;
+  if (cur.cover > 0.01 || Math.abs(cur.slope) > 0.01) {
+    ec.beginPath();
+    ec.moveTo(ox - w, top - h * 0.4);
+    ec.lineTo(ox + w, top - h * 0.4);
+    ec.lineTo(ox + w, yR);
+    ec.lineTo(ox - w, yL);
+    ec.closePath();
+    ec.fill();
+  }
+  // cheek push (happy)
+  if (cur.cheek > 0.02) {
+    const R = w * 0.95;
+    const cyc = oy + h / 2 + R * 1.05 - cur.cheek * h * 0.75;
+    ec.beginPath();
+    ec.arc(ox, cyc, R, 0, Math.PI * 2);
+    ec.fill();
+  }
+  ec.globalCompositeOperation = 'source-over';
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(93,230,255,.85)';
+  ctx.shadowBlur = Math.max(14, ew * 0.45);
+  ctx.drawImage(eyeCv, cx - EW / 2, cy - EH / 2);
+  ctx.restore();
+
+  // blush
+  if (cur.blush > 0.02) {
+    const bx = cx + (isLeft ? -1 : 1) * w * 0.15, by = cy + h * 0.62;
+    const g = ctx.createRadialGradient(bx, by, 0, bx, by, w * 0.55);
+    g.addColorStop(0, 'rgba(255,110,160,' + (0.5 * cur.blush) + ')');
+    g.addColorStop(1, 'rgba(255,110,160,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.ellipse(bx, by, w * 0.55, w * 0.32, 0, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function render(now) {
+  requestAnimationFrame(render);
+
+  // which emotion to show
+  let emo;
+  if (forcedEmotion && now < forcedUntil) emo = forcedEmotion;
+  else if (faceSeen || now - lastFace < 1500) emo = displayEmotion;
+  else emo = (lastFace && now - lastFace > 12000) || (!lastFace && now > 15000) ? 'sleepy' : 'neutral';
+
+  const P = POSE[emo] || POSE.neutral;
+  for (const k of Object.keys(POSE.neutral)) cur[k] += (P[k] - cur[k]) * 0.16;
+
+  // blink
+  if (blinkStart < 0 && now > nextBlink) blinkStart = now;
+  let blinkScale = 1;
+  if (blinkStart >= 0) {
+    const p = (now - blinkStart) / 170;
+    if (p >= 1) { blinkStart = -1; nextBlink = now + 2500 + Math.random() * 3500; }
+    else blinkScale = 1 - 0.92 * Math.sin(Math.PI * p);
+  }
+
+  // gaze: follow the face, or wander
+  let tx, ty;
+  if (faceSeen) {
+    const fx = facing === 'user' ? 1 - faceX : faceX;
+    tx = (fx - 0.5) * cw * 0.16;
+    ty = (faceY - 0.5) * ch * 0.18;
+  } else {
+    if (now > nextWander) { wanderX = (Math.random() - 0.5) * cw * 0.1; wanderY = (Math.random() - 0.5) * ch * 0.08; nextWander = now + 1800 + Math.random() * 2500; }
+    tx = wanderX; ty = wanderY;
+  }
+  gx += (tx - gx) * 0.12; gy += (ty - gy) * 0.12;
+
+  // layout
+  ctx.fillStyle = '#000';
+  ctx.fillRect(0, 0, cw, ch);
+  const breathe = 1 + 0.012 * Math.sin(now * 0.002);
+  const talk = speaking ? 1 + 0.035 * Math.sin(now * 0.02) : 1;
+  const ew = Math.min(cw * 0.2, ch * 0.32) * breathe * talk;
+  const eh = ew * 1.45;
+  const gap = Math.min(cw * 0.24, ew * 1.75);
+  const bob = speaking ? Math.sin(now * 0.012) * 3 : 0;
+  const tremble = emo === 'fearful' ? Math.sin(now * 0.06) * 2.5 : 0;
+  const cy = ch * 0.48 + gy + bob;
+
+  drawEye(cw / 2 - gap + gx + tremble, cy, ew, eh, true, blinkScale, now);
+  drawEye(cw / 2 + gap + gx + tremble, cy, ew, eh, false, blinkScale, now);
+}
+
+resize();
+requestAnimationFrame(render);
+</script>
+</body>
+</html>
