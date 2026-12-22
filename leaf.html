@@ -4,8 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Leaf AI Trainer</title>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>\\n<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs-backend-wasm@4.22.0/dist/tf-backend-wasm.min.js"></script>\\n<script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
 <style>
   body { margin: 0; font-family: system-ui, sans-serif; background: #0f1411; color: #e6f2ea; text-align: center; padding-bottom: 50px; }
   h1 { font-size: 1.2rem; margin: 14px 0 4px; }
@@ -259,7 +258,7 @@ $('presetHealth').onclick = () => { ['Healthy leaf', 'Leaf spots', 'Yellowing', 
 
 // ---------- collecting samples ----------
 const MAX_REC_SEC = 30;           // auto-stop video recording
-const MAX_VIDEO_FRAMES = 150;     // max frames taken from one video
+let MAX_VIDEO_FRAMES = 150;       // max frames taken from one video (lowered on slow backends)
 let recLabel = null, mediaRec = null, recChunks = [], recStartTs = 0, recUITimer = null, processing = false;
 
 function pickMime() {
@@ -571,14 +570,32 @@ $('resetBtn').onclick = () => {
   renderClasses();
 };
 
-// ---------- start ----------
+// ---------- start (tries GPU first, then WASM, then CPU) ----------
 (async () => {
-  try {
-    net = await mobilenet.load({ version: 1, alpha: 1.0 });
-    statusEl.textContent = 'AI engine ready ✅  Classes hadala photos gannna';
+  const order = ['webgl', 'wasm', 'cpu'];
+  let lastErr = null, used = '';
+  for (const be of order) {
+    try {
+      if (be === 'wasm' && !(tf.findBackendFactory && tf.findBackendFactory('wasm'))) continue;   // wasm script not loaded
+      statusEl.textContent = 'AI engine load wenawa (' + be + ')...';
+      const ok = await tf.setBackend(be);
+      if (ok === false) throw new Error(be + ' backend start wenne naha');
+      await tf.ready();
+      net = await mobilenet.load({ version: 1, alpha: 1.0 });
+      used = be;
+      break;
+    } catch (e) {
+      lastErr = e; net = null;
+      console.warn('backend failed:', be, e);
+    }
+  }
+  if (net) {
+    if (used === 'wasm') MAX_VIDEO_FRAMES = 100;
+    if (used === 'cpu') MAX_VIDEO_FRAMES = 60;
+    statusEl.textContent = 'AI engine ready ✅ (' + used + (used === 'cpu' ? ', slow mode' : '') + ')  Classes hadala photos gannna';
     refreshCounts();
-  } catch (e) {
-    statusEl.textContent = 'AI engine load wenne naha: ' + (e.message || e);
+  } else {
+    statusEl.textContent = 'AI engine load wenne naha: ' + ((lastErr && lastErr.message) || lastErr);
   }
 })();
 renderClasses();
