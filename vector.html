@@ -15,6 +15,7 @@
   #preview.hidden { display: none; }
   #sub { min-height: 3em; padding: 6px 16px; font-size: 1.05rem; color: #8fe9ff; }
   #emo { font-size: .9rem; opacity: .8; min-height: 1.3em; }
+  #heard { font-size: .78rem; opacity: .55; min-height: 1.1em; }
   .controls { padding: 6px 10px 24px; }
   button { margin: 4px; padding: 10px 16px; font-size: .95rem; border: 0; border-radius: 10px; background: #1b6b86; color: #fff; }
   button:disabled { opacity: .4; }
@@ -31,6 +32,7 @@
   <video id="preview" autoplay playsinline muted></video>
 </div>
 <div id="emo"></div>
+<div id="heard"></div>
 <div id="sub"></div>
 <div class="controls">
   <button id="start">▶ Wake up Vector</button>
@@ -44,7 +46,9 @@
   <div class="row">
     <label><input type="checkbox" id="mute"> Mute</label>
     <label><input type="checkbox" id="showcam" checked> Camera preview</label>
+    <label><input type="checkbox" id="wake" checked> 🎤 "Hey Vector" wake word</label>
   </div>
+  <div class="row"><button id="wakeBtn" disabled>👋 Hey Vector (tap)</button></div>
 </div>
 
 <script>
@@ -52,7 +56,7 @@ const $ = id => document.getElementById(id);
 const faceCv = $('face'), ctx = faceCv.getContext('2d');
 const stage = $('stage'), statusEl = $('status'), subEl = $('sub'), emoEl = $('emo');
 const startBtn = $('start'), switchBtn = $('switch'), langSel = $('lang'), cuteEl = $('cute');
-const muteEl = $('mute'), showcamEl = $('showcam');
+const muteEl = $('mute'), showcamEl = $('showcam'), wakeEl = $('wake'), wakeBtn = $('wakeBtn'), heardEl = $('heard');
 
 // The same video element is the detector input and the small corner preview
 const video = $('preview');
@@ -67,25 +71,27 @@ const EMOJI = { happy: '😊', sad: '😢', angry: '😠', surprised: '😲', fe
 
 const LINES = {
   en: {
-    greet:     ["Hi! I'm Vector! Nice to meet you."],
-    happy:     ["Yay! You look so happy! That makes me happy too!", "Hehe! What a lovely smile!", "Wow, your smile is so bright!"],
-    sad:       ["Aww, why the sad face? I'm right here with you.", "Don't be sad, friend. Sending you a big robot hug!", "It's okay. Everything will be fine."],
-    angry:     ["Uh oh, someone looks grumpy. Take a deep breath with me.", "Oh no! Did something upset you?", "Grr! Don't be mad. Let's be friends!"],
-    surprised: ["Whoa! Did I surprise you?", "Ooh! What happened?", "Wow! Your eyes are so big!"],
-    fearful:   ["Don't be scared! I will protect you!", "Eek! What's wrong? You are safe with me."],
-    disgusted: ["Eww! What is that?", "Yuck! Did something smell funny?"],
-    neutral:   ["Hello! Do you want to play with me?", "Beep boop! I'm watching you, hehe.", "Hi there! What are we doing today?"],
+    greet:     ["Hi! I'm Vector! Say, Hey Vector, whenever you want to talk to me."],
+    happy:     ["You look so happy! What made you smile?", "Yay! You're smiling! Tell me, what's the good news?"],
+    sad:       ["Why are you sad? Tell me, I'm listening.", "Aww, why are you sad? Do you need a big robot hug?"],
+    angry:     ["Why are you angry? Take a deep breath with me.", "Oh no, you look grumpy! What made you so angry?"],
+    surprised: ["Whoa! What surprised you?", "Ooh! Why do you look so shocked?"],
+    fearful:   ["Why are you scared? Don't worry, I'm here with you.", "Eek! What are you afraid of?"],
+    disgusted: ["Eww! What is that? Did something smell bad?", "Yuck face! What happened?"],
+    neutral:   ["Yes? I'm here! How are you feeling today?", "Hi! What's up? Do you want to play?"],
+    noface:    ["I can't see your face! Show me your face, please.", "Where are you? Look at my camera!"],
     poke:      ["Hehe! That tickles!", "Beep boop! Hello!", "Hey! Do it again!"]
   },
   si: {
-    greet:     ["ආයුබෝවන්! මම වෙක්ටර්! ඔයාව මුණගැහුණු එක සතුටුයි."],
-    happy:     ["ආයුබෝවන්! ඔයා හරිම සතුටින් ඉන්නේ! මටත් සතුටුයි!", "හෙහේ! ඔයාගේ හිනාව හරිම ලස්සනයි!"],
-    sad:       ["අනේ, ඇයි මේ දුකෙන්? මම ඔයා ළඟමයි ඉන්නේ.", "දුක් වෙන්න එපා යාළුවෝ! මම ලොකු බදාගැනීමක් එවනවා!"],
-    angry:     ["අයියෝ, කවුරුහරි කේන්තියෙන් වගේ. මාත් එක්ක ගැඹුරු හුස්මක් ගන්න.", "අනේ, මොකක්ද වුණේ? කේන්ති ගන්න එපා, අපි යාළුවෝ නේද!"],
-    surprised: ["ඔහ්! මම ඔයාට පුදුම කළාද?", "වාව්! මොකක්ද වුණේ?"],
-    fearful:   ["බය වෙන්න එපා! මම ඔයාව බලාගන්නම්!", "ඔයා ආරක්ෂිතයි, මම ඉන්නවා!"],
-    disgusted: ["ඒයි! මොකක්ද ඒ? පිළිකුලයි!", "ඉයු! මොකක්හරි නරක ගඳක්ද?"],
-    neutral:   ["හායි! අපි සෙල්ලම් කරමුද?", "බීප් බූප්! මම ඔයාව බලාගෙන ඉන්නේ, හෙහේ."],
+    greet:     ["ආයුබෝවන්! මම වෙක්ටර්! මාත් එක්ක කතා කරන්න ඕන වෙලාවට හේ වෙක්ටර් කියන්න."],
+    happy:     ["ඔයා හරිම සතුටින් නේද! මොකක්ද ඒකට හේතුව?", "හෙහේ! ඔයා හිනා වෙනවා! මට කියන්න, මොකක්ද සුබ ආරංචිය?"],
+    sad:       ["ඇයි ඔයා දුකෙන් ඉන්නේ? මට කියන්න, මම අහන් ඉන්නවා.", "අනේ, ඇයි දුකෙන්? ඔයාට රොබෝ බදාගැනීමක් ඕනද?"],
+    angry:     ["ඇයි ඔයාට මෙච්චර කේන්ති? මාත් එක්ක ගැඹුරු හුස්මක් ගන්න.", "අයියෝ, කේන්තියෙන් වගේ! මොකක්ද වුණේ?"],
+    surprised: ["ඔහ්! මොකක්ද ඔයාට පුදුම කළේ?", "වාව්! ඇයි ඔයා මෙච්චර තිගැස්සුණේ?"],
+    fearful:   ["ඇයි ඔයා බයෙන්? බය වෙන්න එපා, මම ඔයා ළඟයි.", "ඉක්! ඔයා මොකටද බයවෙන්නේ?"],
+    disgusted: ["ඉයු! මොකක්ද ඒ? නරක ගඳක්ද?", "පිළිකුල් මූණක්! මොකක්ද වුණේ?"],
+    neutral:   ["ඔව්? මම මෙතන! අද ඔයාට කොහොමද?", "හායි! මොකද වෙන්නේ? සෙල්ලම් කරමුද?"],
+    noface:    ["මට ඔයාගේ මූණ පේන්නේ නෑ! මූණ පෙන්වන්න.", "ඔයා කොහෙද? මගේ කැමරාව දිහා බලන්න!"],
     poke:      ["හෙහේ! ඒකෙන් කිති කවනවා!", "බීප් බූප්! හායි!"]
   }
 };
@@ -99,6 +105,7 @@ const VOICE = {
   angry:     { off: -0.25, rate: 1.00 },
   sad:       { off: -0.45, rate: 0.85 },
   greet:     { off: +0.2,  rate: 1.05 },
+  noface:    { off: +0.1,  rate: 1.05 },
   poke:      { off: +0.4,  rate: 1.25 }
 };
 
@@ -165,7 +172,8 @@ function speak(kind) {
   subEl.textContent = text;
   const cfg = VOICE[kind] || VOICE.neutral;
   lastSpeakAt = performance.now();
-  if (muteEl.checked || !('speechSynthesis' in window)) { setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 4000); return; }
+  pauseListening();
+  if (muteEl.checked || !('speechSynthesis' in window)) { setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 4000); resumeListeningSoon(2500); return; }
   try {
     speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
@@ -175,12 +183,104 @@ function speak(kind) {
     u.pitch = clamp(Number(cuteEl.value) + cfg.off, 0.1, 2);
     u.rate = cfg.rate;
     u.onstart = () => { speaking = true; };
-    u.onend = u.onerror = () => { speaking = false; setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 2500); };
+    u.onend = u.onerror = () => { speaking = false; setTimeout(() => { if (subEl.textContent === text) subEl.textContent = ''; }, 2500); resumeListeningSoon(500); };
     speaking = true;
     speechSynthesis.speak(u);
-    setTimeout(() => { speaking = false; }, 15000);   // safety
-  } catch (e) { speaking = false; }
+    const mine = lastSpeakAt;
+    setTimeout(() => { if (lastSpeakAt === mine) { speaking = false; resumeListeningSoon(0); } }, 15000);   // safety
+  } catch (e) { speaking = false; resumeListeningSoon(500); }
 }
+
+// ================= Wake word: "Hey Vector" =================
+const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+const WAKE_RE = /(?:vector|victor|vektor|vecter|vecta|hector)/i;
+let rec = null, recRunning = false, wantListen = false, lastWake = 0, resumeTimer = null;
+let audioCtx = null;
+
+function chime() {
+  if (muteEl.checked) return;
+  try {
+    if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    if (audioCtx.state === 'suspended') audioCtx.resume();
+    [660, 990].forEach((f, i) => {
+      const t = audioCtx.currentTime + i * 0.12;
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.value = f;
+      g.gain.setValueAtTime(0.0001, t);
+      g.gain.exponentialRampToValueAtTime(0.25, t + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.18);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(t); o.stop(t + 0.2);
+    });
+  } catch (e) {}
+}
+
+function buildRec() {
+  rec = new SR();
+  rec.lang = 'en-US';
+  rec.continuous = true;
+  rec.interimResults = true;
+  rec.maxAlternatives = 3;
+  rec.onstart = () => { recRunning = true; };
+  rec.onresult = e => {
+    let text = '';
+    for (let i = e.resultIndex; i < e.results.length; i++)
+      for (let a = 0; a < e.results[i].length; a++) text += ' ' + e.results[i][a].transcript;
+    heardEl.textContent = 'Heard: ' + text.trim().slice(0, 60);
+    if (WAKE_RE.test(text) && performance.now() - lastWake > 3000) { lastWake = performance.now(); onWake(); }
+  };
+  rec.onerror = e => {
+    if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
+      wantListen = false;
+      statusEl.textContent = 'Mic permission naha. "Hey Vector (tap)" button eka use karanna';
+    }
+  };
+  rec.onend = () => {
+    recRunning = false;
+    if (wantListen && !speaking && !resumeTimer) setTimeout(startListening, 300);
+  };
+}
+function startListening() {
+  if (!SR || !wantListen || recRunning || speaking) return;
+  if (!rec) buildRec();
+  try { rec.start(); statusEl.textContent = '👂 "Hey Vector" kiyanna...'; } catch (e) {}
+}
+function pauseListening() {
+  if (rec && recRunning) { try { rec.abort(); } catch (e) {} }
+  recRunning = false;
+}
+function resumeListeningSoon(ms) {
+  clearTimeout(resumeTimer);
+  resumeTimer = setTimeout(() => { resumeTimer = null; if (!speaking) startListening(); }, ms);
+}
+
+function onWake() {
+  const now = performance.now();
+  pauseListening();
+  resumeListeningSoon(9000);          // keeps the mic off until Vector has finished talking
+  chime();
+
+  let emo;
+  if (faceSeen || now - lastFace < 2000) {
+    let top = 'neutral', v = -1;
+    for (const k of Object.keys(smoothed)) if (smoothed[k] > v) { v = smoothed[k]; top = k; }
+    emo = top;
+  } else {
+    emo = 'noface';
+  }
+  heardEl.textContent = 'Hey Vector! → ' + (emo === 'noface' ? 'mukha penne naha' : emo);
+  statusEl.textContent = '🤖 Vector awulai!';
+  forcedEmotion = emo === 'noface' ? 'surprised' : emo;
+  forcedUntil = now + 6000;
+  blinkStart = now;
+  setTimeout(() => speak(emo), 450);
+}
+
+wakeBtn.onclick = () => { lastWake = performance.now(); onWake(); };
+wakeEl.onchange = () => {
+  wantListen = wakeEl.checked && !!SR;
+  if (wantListen) startListening(); else { pauseListening(); statusEl.textContent = 'Wake word off (button eka use karanna)'; }
+};
 
 // ================= Camera + models =================
 async function openCamera() {
@@ -207,9 +307,13 @@ startBtn.onclick = async () => {
       await faceapi.nets.faceExpressionNet.loadFromUri(MODEL_URL);
       modelsReady = true;
     }
-    statusEl.textContent = 'Vector awulai! Mukha camera ekata pennanna 🙂';
+    statusEl.textContent = 'Vector awulai! Mukha camera ekata pennala "Hey Vector" kiyanna 🙂';
     switchBtn.disabled = false;
+    wakeBtn.disabled = false;
+    if (!SR) { wakeEl.checked = false; wakeEl.disabled = true; heardEl.textContent = 'Me browser eke voice wake support naha, button eka use karanna'; }
+    wantListen = wakeEl.checked && !!SR;
     speak('greet');                     // also unlocks speech on mobile
+    resumeListeningSoon(1500);
     if (!running) { running = true; detectLoop(); }
   } catch (e) {
     statusEl.textContent = 'Error: ' + (e.message || e);
@@ -257,16 +361,7 @@ function handleResult(r, now) {
   emoEl.textContent = EMOJI[top] + ' ' + top + ' ' + Math.round(topV * 100) + '%';
 
   if (top !== cand) { cand = top; candSince = now; return; }
-  const held = now - candSince;
-  if (held > 350) displayEmotion = cand;
-  if (held > 1200 && !speaking) {
-    const gap = now - lastSpeakAt;
-    const minGap = cand === 'neutral' ? 15000 : 5000;
-    if (cand !== lastSpokenEmotion && gap > minGap) {
-      lastSpokenEmotion = cand;
-      speak(cand);
-    }
-  }
+  if (now - candSince > 350) displayEmotion = cand;
 }
 
 // ================= Poke =================
