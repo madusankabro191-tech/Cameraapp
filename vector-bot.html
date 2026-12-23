@@ -28,29 +28,80 @@ button,input{font:inherit;padding:11px;border-radius:12px;border:1px solid #2a4a
 <body>
 <main>
 <div id="face"><div class="eye"></div><div class="eye"></div></div>
-<div id="say">Hi! Mama oyage podi bot 🤖</div>
+<div id="say">හායි! මම ඔයාගේ පොඩි bot 🤖</div>
+<video id="cam" autoplay muted playsinline hidden style="width:120px;border-radius:12px;transform:scaleX(-1)"></video>
+<div id="perm"></div>
 <div class="row"><button id="mic">🎤 Katha karanna</button><button id="wx">🌦 Weather</button></div>
 <div class="row"><input id="text" placeholder="man sad / weather / alarm 5"><button id="send">Yawanna</button></div>
 <div class="row"><input id="time" type="time"><button id="set">⏰ Alarm danna</button></div>
 <button id="stop" hidden>Alarm eka nawaththanna</button>
 </main>
+<script src="https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/dist/face-api.js"></script>
 <script>
 const $=id=>document.getElementById(id), face=$('face');
 let alarmAt=null, ringing=null, askedWhy=false, audio;
 
 function mood(m){face.className=m||'';}
 
-// shows Singlish text, speaks English in a high, cute voice
-function speak(show,en,m){
-  $('say').textContent=show;
+// සිංහලෙන් පෙන්වා කතා කරයි
+function speak(text,m){
+  $('say').textContent=text;
   mood(m);
   if(!window.speechSynthesis) return;
   speechSynthesis.cancel();
-  const u=new SpeechSynthesisUtterance(en);
-  u.lang='en-US';u.pitch=1.9;u.rate=1.05;
+  const u=new SpeechSynthesisUtterance(text.replace(/[^\u0D80-\u0DFF\u200D0-9a-zA-Z:.,?! ]/g,''));
+  u.lang='si-LK';u.pitch=1.7;
+  const voices=speechSynthesis.getVoices(), si=voices.find(v=>v.lang.toLowerCase().startsWith('si'));
+  if(si) u.voice=si;
+  else if(voices.length) $('perm').textContent='සිංහල හඬක් හමු වුණේ නැහැ. Google Speech Services වල සිංහල voice එක install කරන්න.';
   u.onstart=()=>face.classList.add('talk');
   u.onend=()=>face.classList.remove('talk');
   speechSynthesis.speak(u);
+}
+
+const lines={
+  happy:['අම්මෝ! අද හරි සතුටින් නේද? 🎉 මොකද වුණේ, මටත් කියන්නකෝ!','ආ… ලස්සන හිනාවක්! 🥳 අද මොකක් හරි හොඳ දෙයක් වුණාද?','යේ! ඔයා හිනා වෙනකොට මටත් සතුටුයි. 🎊 ඒ ගැන කියන්න!'],
+  sad:['මූණ පොඩ්ඩක් දුකයි වගේ. ඒක පැත්තකින් තියලා මේක අහන්න. මාළුවෝ computer පාවිච්චි කරන්නේ නැත්තේ ඇයි? Net එකට බය නිසා! 😄','දුක පොඩ්ඩකට අමතක කරමු! Maths පොත දුකෙන් හිටියේ ඇයි? ඒකට ප්‍රශ්න වැඩියි! 😂','හිනා වෙන්න වෙලාව! Robot නිවාඩු ගත්තේ ඇයි? Battery එක recharge කරන්න! 🤖'],
+  cheer:['නියමයි! 🎉 ඒක අපි celebrate කරමු!','සුපිරි ආරංචියක්! 🥳 මම ඔයා ගැන ආඩම්බරයි!']
+};
+const pick=a=>a[Math.floor(Math.random()*a.length)];
+let askedHappy=false, serious=false, lastTalk=0;
+
+async function watchFace(){
+  try{
+    const url='https://cdn.jsdelivr.net/npm/@vladmandic/face-api@1.7.14/model';
+    await faceapi.nets.tinyFaceDetector.loadFromUri(url);
+    await faceapi.nets.faceExpressionNet.loadFromUri(url);
+  }catch(e){$('perm').textContent='Face AI එක load වුණේ නැහැ. Internet එක බලලා refresh කරන්න.';return;}
+  let prev='';
+  const look=async()=>{
+    try{
+      const r=await faceapi.detectSingleFace($('cam'),new faceapi.TinyFaceDetectorOptions()).withFaceExpressions();
+      const e=r?r.expressions:{}, now=e.happy>0.7?'happy':e.sad>0.5?'sad':'';
+      const busy=serious||askedWhy||ringing||window.speechSynthesis?.speaking;
+      if(now&&now===prev&&!busy&&Date.now()-lastTalk>25000){
+        lastTalk=Date.now();
+        askedHappy=now==='happy';
+        if(askedHappy) rain('🎉');
+        speak(pick(lines[now]),'happy');
+      }
+      prev=now;
+    }catch(err){}
+    setTimeout(look,1000);
+  };
+  look();
+}
+
+async function permissions(){
+  try{
+    const stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'},audio:true});
+    stream.getAudioTracks().forEach(t=>t.stop());
+    $('cam').srcObject=stream;$('cam').hidden=false;
+    $('perm').textContent='';
+    watchFace();
+  }catch(e){
+    $('perm').textContent='Camera සහ mic permission ලැබුණේ නැහැ. Site settings වලින් Allow කරලා page එක refresh කරන්න.';
+  }
 }
 
 function chirp(){
@@ -84,24 +135,24 @@ function where(){
 }
 
 async function weather(){
-  $('say').textContent='Weather eka balanawa…';
+  $('say').textContent='කාලගුණය බලනවා…';
   try{
     const p=await where();
     const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&current=temperature_2m,weather_code`);
     const d=(await r.json()).current, t=Math.round(d.temperature_2m), c=d.weather_code;
-    const [icon,si,en]= c>=95?['⚡','akunu ekka wessa','thunderstorms']
-      : c>=51?['💧','wahinawa','rainy']
-      : c>=2?['☁️','walakulu','cloudy']
-      : ['☀️','payala','sunny'];
+    const [icon,si]= c>=95?['⚡','අකුණු එක්ක වැස්සක්.']
+      : c>=51?['💧','වහිනවා.']
+      : c>=2?['☁️','වලාකුළු තියෙනවා.']
+      : ['☀️','හොඳට පායලා.'];
     rain(icon);
-    speak(`${p.name?p.name+': ':''}${t}°C, ${si} ${icon}`,`It is ${t} degrees and ${en}`,c>=51?'':'happy');
-  }catch(e){speak('Weather eka ganna bari una. Internet eka balanna.','Sorry, I could not get the weather','sad');}
+    speak(`${p.name?'කොළඹ: ':''}උෂ්ණත්වය අංශක ${t}යි. ${si} ${icon}`,c>=51?'':'happy');
+  }catch(e){speak('කාලගුණය ගන්න බැරි වුණා. Internet එක බලන්න.','sad');}
 }
 
 function setAlarm(date){
   alarmAt=date;chirp();
   const s=date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
-  speak('Hari! '+s+' ta alarm eka dämma ⏰','Okay! Alarm set for '+s,'happy');
+  speak('හරි! '+s+' ට alarm එක දැම්මා ⏰','happy');
   navigator.wakeLock?.request('screen').catch(()=>{});
 }
 
@@ -109,7 +160,7 @@ function stopAlarm(){
   clearInterval(ringing);ringing=null;
   navigator.vibrate?.(0);
   $('stop').hidden=true;
-  speak('Good morning! 😊','Yay! Have a nice day','happy');
+  speak('සුබ උදෑසනක්! 😊','happy');
 }
 
 setInterval(()=>{
@@ -117,7 +168,7 @@ setInterval(()=>{
   alarmAt=null;$('stop').hidden=false;
   const ring=()=>{
     navigator.vibrate?.([500,200,500]);chirp();
-    speak('Nagitinna! ⏰','Wake up, wake up! It is time!','alarm');
+    speak('නැගිටින්න! වෙලාව හරි! ⏰','alarm');
   };
   ring();ringing=setInterval(ring,3500);
 },1000);
@@ -127,24 +178,27 @@ function handle(raw){
   if(!q) return;
   chirp();
   if(/suicide|kill myself|marenna|මැරෙන්න|jeewath wenna epa|ජීවත් වෙන්න එපා/.test(q)){
-    askedWhy=false;
-    speak('Oya thaniyama me dara ganna oni na. Dänma wishwasa karana kenekuta kiyanna, nathnam 1926 ta call karanna. Haḍisi nam 1990.','Please call someone you trust, or call 1 9 2 6 now.','sad');
+    askedWhy=false;askedHappy=false;serious=true;
+    speak('ඔයා තනියම මේක දරාගන්න ඕන නැහැ. දැන්ම විශ්වාස කරන කෙනෙකුට කියන්න, නැත්නම් 1926 ට call කරන්න. හදිසි නම් 1990.','sad');
   }else if(ringing && /stop|nawath|නවත්/.test(q)){
     stopAlarm();
   }else if(/sad|duk|දුක/.test(q)){
     askedWhy=true;
-    speak('Aiyo… ai? Mokada une? 🥺','Oh no. Why? What happened?','sad');
+    speak('අයියෝ… ඇයි? මොකද වුණේ? 🥺','sad');
   }else if(/weather|kalagunaya|කාලගුණ|wahi|වැස/.test(q)){
     weather();
   }else if(/alarm|එලාම්|ඇලාම්/.test(q)){
     const m=q.match(/\d+/);
     if(m) setAlarm(new Date(Date.now()+m[0]*60000));
-    else speak('Keeyata da? Yata welawa thoranna.','What time? Pick it below.');
+    else speak('කීයටද? යට වෙලාව තෝරන්න.');
+  }else if(askedHappy){
+    askedHappy=false;rain('🎊');
+    speak(pick(lines.cheer),'happy');
   }else if(askedWhy){
     askedWhy=false;
-    speak('Hmm… ehema unama duka hithenawa thamai. Mama ahagena innawa. Kittu kenekuta kiyannath puluwan 💙','I hear you. That sounds hard. You can also talk to someone close to you.','sad');
+    speak('හ්ම්… එහෙම වුණාම දුක හිතෙනවා තමයි. මම අහගෙන ඉන්නවා. ළඟ කෙනෙකුට කියන්නත් පුළුවන් 💙','sad');
   }else{
-    speak('Hi! Weather, alarm 5, nathnam man sad kiyala balanna.','Hi there!','happy');
+    speak('හායි! කාලගුණය, alarm 5, නැත්නම් මට දුකයි කියලා බලන්න.','happy');
   }
 }
 
@@ -154,7 +208,7 @@ $('text').onkeydown=e=>{if(e.key==='Enter')$('send').click();};
 $('stop').onclick=stopAlarm;
 $('set').onclick=()=>{
   const v=$('time').value;
-  if(!v) return speak('Mulin welawa thoranna.','Pick a time first');
+  if(!v) return speak('මුලින් වෙලාව තෝරන්න.');
   const [h,m]=v.split(':'), d=new Date();
   d.setHours(h,m,0,0);
   if(d<=Date.now()) d.setDate(d.getDate()+1);
@@ -162,15 +216,18 @@ $('set').onclick=()=>{
 };
 $('mic').onclick=()=>{
   const R=window.SpeechRecognition||window.webkitSpeechRecognition;
-  if(!R) return speak('Me browser eke mic wada na. Type karanna.','Please type instead');
+  if(!R) return speak('මේ browser එකේ mic වැඩ නැහැ. Type කරන්න.');
   window.speechSynthesis?.cancel();
   const r=new R();
   r.lang='si-LK';
   r.onresult=e=>handle(e.results[0][0].transcript);
-  r.onerror=()=>speak('Mata ahune na. Aye kiyanna.','I did not hear you');
-  $('say').textContent='Ahagena innawa… 👂';
+  r.onerror=()=>speak('මට ඇහුණේ නැහැ. ආයේ කියන්න.');
+  $('say').textContent='අහගෙන ඉන්නවා… 👂';
   r.start();
 };
+permissions();
+// browser එක හඬට ඉඩ දෙන්නේ පළමු tap එකෙන් පසුවයි
+addEventListener('pointerup',e=>{if(!e.target.closest('button,input'))speak('හායි! මම ඔයාගේ පොඩි bot.','happy');},{once:true});
 </script>
 </body>
 </html>
