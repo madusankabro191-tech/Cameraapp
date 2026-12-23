@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="si">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vector Bot</title>
+<style>
+body{margin:0;padding:12px;background:#0b0f14;color:#e8f6ff;font:15px system-ui,sans-serif;text-align:center}
+main{max-width:480px;margin:auto}
+#face{position:relative;height:240px;background:#000;border-radius:36px;overflow:hidden;display:flex;align-items:center;justify-content:center;gap:36px}
+.eye{width:80px;height:96px;background:#2ee6d6;border-radius:28px;box-shadow:0 0 24px #2ee6d6;animation:blink 4s infinite;transition:.3s}
+@keyframes blink{0%,94%,100%{transform:scaleY(1)}97%{transform:scaleY(.08)}}
+.happy .eye{height:46px;border-radius:60px 60px 8px 8px}
+.sad .eye{height:54px;border-radius:8px 8px 50px 50px;background:#4a9dff;box-shadow:0 0 24px #4a9dff}
+.sad .eye:first-child{rotate:-14deg}.sad .eye:nth-child(2){rotate:14deg}
+.talk .eye{animation:talk .3s infinite alternate}
+@keyframes talk{to{transform:translateY(-10px) scale(1.06)}}
+.alarm{animation:shake .15s infinite alternate}
+.alarm .eye{background:#ffb02e;box-shadow:0 0 30px #ffb02e}
+@keyframes shake{from{translate:-6px}to{translate:6px}}
+.drop{position:absolute;top:-40px;font-size:24px;animation:fall 1.4s linear infinite;pointer-events:none}
+@keyframes fall{to{transform:translateY(300px)}}
+#say{min-height:48px;font-size:18px;margin:12px 0}
+button,input{font:inherit;padding:11px;border-radius:12px;border:1px solid #2a4a55;background:#121c25;color:inherit}
+.row{display:flex;gap:8px;margin:8px 0}.row>*{flex:1;min-width:0}
+</style>
+</head>
+<body>
+<main>
+<div id="face"><div class="eye"></div><div class="eye"></div></div>
+<div id="say">Hi! Mama oyage podi bot 🤖</div>
+<div class="row"><button id="mic">🎤 Katha karanna</button><button id="wx">🌦 Weather</button></div>
+<div class="row"><input id="text" placeholder="man sad / weather / alarm 5"><button id="send">Yawanna</button></div>
+<div class="row"><input id="time" type="time"><button id="set">⏰ Alarm danna</button></div>
+<button id="stop" hidden>Alarm eka nawaththanna</button>
+</main>
+<script>
+const $=id=>document.getElementById(id), face=$('face');
+let alarmAt=null, ringing=null, askedWhy=false, audio;
+
+function mood(m){face.className=m||'';}
+
+// shows Singlish text, speaks English in a high, cute voice
+function speak(show,en,m){
+  $('say').textContent=show;
+  mood(m);
+  if(!window.speechSynthesis) return;
+  speechSynthesis.cancel();
+  const u=new SpeechSynthesisUtterance(en);
+  u.lang='en-US';u.pitch=1.9;u.rate=1.05;
+  u.onstart=()=>face.classList.add('talk');
+  u.onend=()=>face.classList.remove('talk');
+  speechSynthesis.speak(u);
+}
+
+function chirp(){
+  audio=audio||new (window.AudioContext||window.webkitAudioContext)();
+  audio.resume();
+  [700,1100,900,1400].forEach((f,i)=>{
+    const o=audio.createOscillator(), g=audio.createGain(), t=audio.currentTime+i*.12;
+    o.frequency.value=f;g.gain.value=.15;
+    o.connect(g).connect(audio.destination);o.start(t);o.stop(t+.09);
+  });
+}
+
+function rain(icon){
+  document.querySelectorAll('.drop').forEach(d=>d.remove());
+  for(let i=0;i<14;i++){
+    const d=document.createElement('span');
+    d.className='drop';d.textContent=icon;
+    d.style.left=Math.random()*92+'%';
+    d.style.animationDelay=Math.random()*1.4+'s';
+    face.append(d);
+    setTimeout(()=>d.remove(),6000);
+  }
+}
+
+function where(){
+  return new Promise(ok=>{
+    const colombo={latitude:6.93,longitude:79.85,name:'Colombo'};
+    if(!navigator.geolocation) return ok(colombo);
+    navigator.geolocation.getCurrentPosition(p=>ok(p.coords),()=>ok(colombo),{timeout:7000});
+  });
+}
+
+async function weather(){
+  $('say').textContent='Weather eka balanawa…';
+  try{
+    const p=await where();
+    const r=await fetch(`https://api.open-meteo.com/v1/forecast?latitude=${p.latitude}&longitude=${p.longitude}&current=temperature_2m,weather_code`);
+    const d=(await r.json()).current, t=Math.round(d.temperature_2m), c=d.weather_code;
+    const [icon,si,en]= c>=95?['⚡','akunu ekka wessa','thunderstorms']
+      : c>=51?['💧','wahinawa','rainy']
+      : c>=2?['☁️','walakulu','cloudy']
+      : ['☀️','payala','sunny'];
+    rain(icon);
+    speak(`${p.name?p.name+': ':''}${t}°C, ${si} ${icon}`,`It is ${t} degrees and ${en}`,c>=51?'':'happy');
+  }catch(e){speak('Weather eka ganna bari una. Internet eka balanna.','Sorry, I could not get the weather','sad');}
+}
+
+function setAlarm(date){
+  alarmAt=date;chirp();
+  const s=date.toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'});
+  speak('Hari! '+s+' ta alarm eka dämma ⏰','Okay! Alarm set for '+s,'happy');
+  navigator.wakeLock?.request('screen').catch(()=>{});
+}
+
+function stopAlarm(){
+  clearInterval(ringing);ringing=null;
+  navigator.vibrate?.(0);
+  $('stop').hidden=true;
+  speak('Good morning! 😊','Yay! Have a nice day','happy');
+}
+
+setInterval(()=>{
+  if(!alarmAt||Date.now()<alarmAt) return;
+  alarmAt=null;$('stop').hidden=false;
+  const ring=()=>{
+    navigator.vibrate?.([500,200,500]);chirp();
+    speak('Nagitinna! ⏰','Wake up, wake up! It is time!','alarm');
+  };
+  ring();ringing=setInterval(ring,3500);
+},1000);
+
+function handle(raw){
+  const q=raw.toLowerCase().trim();
+  if(!q) return;
+  chirp();
+  if(/suicide|kill myself|marenna|මැරෙන්න|jeewath wenna epa|ජීවත් වෙන්න එපා/.test(q)){
+    askedWhy=false;
+    speak('Oya thaniyama me dara ganna oni na. Dänma wishwasa karana kenekuta kiyanna, nathnam 1926 ta call karanna. Haḍisi nam 1990.','Please call someone you trust, or call 1 9 2 6 now.','sad');
+  }else if(ringing && /stop|nawath|නවත්/.test(q)){
+    stopAlarm();
+  }else if(/sad|duk|දුක/.test(q)){
+    askedWhy=true;
+    speak('Aiyo… ai? Mokada une? 🥺','Oh no. Why? What happened?','sad');
+  }else if(/weather|kalagunaya|කාලගුණ|wahi|වැස/.test(q)){
+    weather();
+  }else if(/alarm|එලාම්|ඇලාම්/.test(q)){
+    const m=q.match(/\d+/);
+    if(m) setAlarm(new Date(Date.now()+m[0]*60000));
+    else speak('Keeyata da? Yata welawa thoranna.','What time? Pick it below.');
+  }else if(askedWhy){
+    askedWhy=false;
+    speak('Hmm… ehema unama duka hithenawa thamai. Mama ahagena innawa. Kittu kenekuta kiyannath puluwan 💙','I hear you. That sounds hard. You can also talk to someone close to you.','sad');
+  }else{
+    speak('Hi! Weather, alarm 5, nathnam man sad kiyala balanna.','Hi there!','happy');
+  }
+}
+
+$('wx').onclick=()=>{chirp();weather();};
+$('send').onclick=()=>{handle($('text').value);$('text').value='';};
+$('text').onkeydown=e=>{if(e.key==='Enter')$('send').click();};
+$('stop').onclick=stopAlarm;
+$('set').onclick=()=>{
+  const v=$('time').value;
+  if(!v) return speak('Mulin welawa thoranna.','Pick a time first');
+  const [h,m]=v.split(':'), d=new Date();
+  d.setHours(h,m,0,0);
+  if(d<=Date.now()) d.setDate(d.getDate()+1);
+  setAlarm(d);
+};
+$('mic').onclick=()=>{
+  const R=window.SpeechRecognition||window.webkitSpeechRecognition;
+  if(!R) return speak('Me browser eke mic wada na. Type karanna.','Please type instead');
+  window.speechSynthesis?.cancel();
+  const r=new R();
+  r.lang='si-LK';
+  r.onresult=e=>handle(e.results[0][0].transcript);
+  r.onerror=()=>speak('Mata ahune na. Aye kiyanna.','I did not hear you');
+  $('say').textContent='Ahagena innawa… 👂';
+  r.start();
+};
+</script>
+</body>
+</html>
