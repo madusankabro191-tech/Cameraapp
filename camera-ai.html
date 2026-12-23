@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Camera Distance Meter</title>
-<meta name="claude:search" content="A camera distance meter. Drag a box around an object in the live camera view to estimate how far away it is, using phone tilt or the object's known height. Instructions are in Sinhala.">
+<title>AI Object Camera</title>
+<meta name="claude:search" content="An AI object camera. Drag a box around something in the live camera view to see what it is. Instructions are in Sinhala.">
 <style>
 :root{--bg:#fff;--fg:#141414;--line:#bbb;color-scheme:light;box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
 @media(prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#111;--fg:#eee;--line:#555;color-scheme:dark}}
@@ -15,46 +15,30 @@ h1{font-size:20px;margin:0 0 8px}
 #view{position:relative;background:#000;min-height:200px}
 video{display:block;width:100%}
 canvas{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
-#out{font-size:32px;font-weight:700;text-align:center;margin:10px 0}
-label{display:flex;justify-content:space-between;gap:8px;margin:8px 0;align-items:center}
-input,select,button{font:inherit;padding:8px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px}
-input{width:90px}
+button{font:inherit;padding:8px;background:var(--bg);color:var(--fg);border:1px solid var(--line);border-radius:8px}
 button{width:100%;margin:4px 0}
 </style>
 </head>
 <body>
 <main>
-<h1>📏 Camera Distance Meter</h1>
+<h1>🔍 AI Object Camera</h1>
 <button id="start">Camera eka ON karanna</button>
 <div id="view"><video id="v" playsinline muted autoplay></video><canvas id="c"></canvas></div>
-<div id="out">—</div>
-<div id="name" style="font-size:22px;text-align:center;margin-bottom:8px"></div>
+<div id="name" style="font-size:22px;text-align:center;margin:10px 0">AI model eka load wenawa…</div>
 <p id="msg">Camera ON karala object eka wata kotuwak adinna (drag).</p>
-<label>Kramaya <select id="mode"><option value="tilt">Phone tilt (bima thiyena dewal)</option><option value="size">Object eke usa danna nam</option></select></label>
-<label id="lh">Phone eka thiyena usa (m) <input id="h" type="number" value="1.4" step="0.05" min="0.1"></label>
-<label id="lo" hidden>Object eke usa (cm) <input id="o" type="number" value="170" min="1"></label>
-<label>Calibrate: aththa dura (m) <input id="real" type="number" step="0.1" min="0.1"></label>
-<button id="cal">Calibrate karanna</button>
 </main>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.22.0/dist/tf.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/mobilenet@2.1.1/dist/mobilenet.min.js"></script>
 <script>
 const $=id=>document.getElementById(id), v=$('v'), c=$('c'), x=c.getContext('2d');
-let beta=null, gamma=0, box=null, drag=false, k=1, last=null;
-
-function onTilt(e){ if(e.beta!==null){beta=e.beta; gamma=e.gamma||0;} }
+let box=null, drag=false;
 
 $('start').onclick=async()=>{
   try{
-    if(window.DeviceOrientationEvent && DeviceOrientationEvent.requestPermission)
-      await DeviceOrientationEvent.requestPermission();
-  }catch(e){}
-  try{
     const p=window.claude && await window.claude.use('permissions');
-    if(p) await p.request(['camera','motion']);
+    if(p) await p.request(['camera']);
   }catch(e){}
-  addEventListener('deviceorientation',onTilt);
   try{
     v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'}});
     await v.play();
@@ -108,35 +92,8 @@ function draw(){
   x.strokeRect(box.x1,box.y1,box.x2-box.x1,box.y2-box.y1);
 }
 
-// focal length in video pixels, assuming about 65 degrees across the long side
-const focal=()=>Math.max(c.width,c.height)/2/Math.tan(65*Math.PI/360);
-
-function measure(){
-  if(!box) return null;
-  const top=Math.min(box.y1,box.y2), bottom=Math.max(box.y1,box.y2);
-  if($('mode').value==='size'){
-    const px=bottom-top, H=$('o').value/100;
-    return px>5 && H>0 ? H*focal()/px : null;
-  }
-  if(beta===null){$('msg').textContent='Tilt sensor eka wada karanne na. "Object eke usa" kramaya thoranna.';return null;}
-  const r=Math.PI/180;
-  const down=Math.asin(Math.cos(beta*r)*Math.cos(gamma*r));
-  const a=down+Math.atan((bottom-c.height/2)/focal());
-  return a>0.02 && a<1.55 ? $('h').value/Math.tan(a) : null;
-}
-
-setInterval(()=>{
-  if(drag) return;
-  last=measure();
-  $('out').textContent=last?(last*k).toFixed(2)+' m':'—';
-},300);
-
-$('mode').onchange=()=>{const s=$('mode').value==='size';$('lh').hidden=s;$('lo').hidden=!s;k=1;};
-$('cal').onclick=()=>{
-  const r=Number($('real').value);
-  if(r>0 && last){k=r/last;$('msg').textContent='Calibrate una ✔';}
-  else $('msg').textContent='Mulin object eka select karala aththa dura type karanna.';
-};
+load().then(()=>{if(!job)$('name').textContent='AI model eka lesthi ✔';})
+  .catch(()=>{models=null;$('name').textContent='AI model eka load une na. Internet eka balanna.';});
 </script>
 </body>
 </html>
