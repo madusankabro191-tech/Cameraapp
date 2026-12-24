@@ -30,6 +30,7 @@
   input[type=file] { display: none; }
   .opts { margin: 6px 8px; font-size: .84rem; line-height: 2.1; }
   .opts label { margin: 0 7px; white-space: nowrap; }
+  select { padding: 8px; font-size: .88rem; border-radius: 8px; border: 1px solid #38425c; background: #151c2e; color: #e6ecff; }
   input[type=color] { width: 30px; height: 24px; padding: 0; border: 0; vertical-align: middle; background: none; }
   .tips { text-align: left; max-width: 560px; margin: 10px auto; padding: 0 14px; font-size: .82rem; opacity: .75; line-height: 1.45; }
 </style>
@@ -60,6 +61,11 @@
   <button id="liveBtn" class="sec" disabled>🔴 Live</button>
 </div>
 <div>
+  <label class="btn green" id="impLabel">🎞 Import video<input type="file" id="vidFile" accept="video/*"></label>
+  <select id="impFps"><option value="10">10 fps</option><option value="15" selected>15 fps</option><option value="30">30 fps</option></select>
+  <button id="cancelBtn" class="red" style="display:none">✖ Cancel</button>
+</div>
+<div>
   <button id="saveBtn" class="sec" disabled>💾 Save motion</button>
   <label class="btn sec">📂 Load motion<input type="file" id="loadFile" accept=".json,application/json"></label>
   <button id="centerBtn" class="sec">⌖ Re-center</button>
@@ -81,6 +87,7 @@
 • Phone eka <b>sthiraka</b> thabanna (stand ekak / wal ekata). <b>Mulu sharira ma</b> (isa idan paadaya dakwa) camera ekata penna thanata <b>mita 2-3k</b> pasuwata yanna. Light hodata thiyenna one.<br>
 • Camera ekata <b>dekata balala</b> thiyanna, sellam karanna. 3D man oyage hama chalanaya ma copy karanawa.<br>
 • <b>⏺ Record</b> press karala chalana karanna, ita passe <b>⏹ Stop</b>. <b>▶ Play</b> eken e chalana eka aye 3D man ta karawanna puluwan; slider eken yawwa gannath puluwan. <b>💾 Save</b> eken file ekak widihata save karanna, <b>📂 Load</b> eken aye gannath puluwan.<br>
+• <b>🎞 Import video:</b> gallery eke video ekak select karanna (manussek penna video ekak, mulu sharira ma penna thiyenna one). Video eka <b>frame frame ekata AI ekakin process</b> karala motion eka extract karanawa, 3D man e motion eka karala penawa. Iwara unama <b>automatically play</b> wenawa; <b>💾 Save</b> karanna puluwan. Video eke manussek ekak witharai thiyenna one. Selfie (mirror) video ekak nam <b>Mirror</b> tick eka maru karanna.<br>
 • 3D man wa <b>finger eken drag karala</b> hurawanna puluwan (rotate).<br>
 • Hastha (arm) anith paththata wage hari depth (idiriyata/pitipassata) wada wenas wage unoth <b>Flip depth</b> tick karanna.
 </div>
@@ -349,7 +356,7 @@ function loadScript(url) {
   });
   return loaded[url];
 }
-let mpModule = null;
+let mpModule = null, lastTs = 0;
 async function initMediaPipe(delegate) {
   if (!mpModule) mpModule = await import('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs');
   const vision = await mpModule.FilesetResolver.forVisionTasks(WASM);
@@ -359,9 +366,11 @@ async function initMediaPipe(delegate) {
     minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5
   });
   const c = document.createElement('canvas'); c.width = c.height = 256;
-  lm.detectForVideo(c, performance.now());                      // warm-up: GPU problems show up here
-  return { name: 'MediaPipe ' + delegate, detect: v => {
-    const r = lm.detectForVideo(v, performance.now());
+  lastTs = performance.now();
+  lm.detectForVideo(c, lastTs);                                 // warm-up: GPU problems show up here
+  return { name: 'MediaPipe ' + delegate, detect: (v, ts) => {
+    lastTs = Math.max(ts == null ? performance.now() : ts, lastTs + 1);   // MediaPipe needs strictly increasing timestamps
+    const r = lm.detectForVideo(v, lastTs);
     if (!r.landmarks || !r.landmarks.length) return null;
     return { img: r.landmarks[0], world: r.worldLandmarks[0] };
   } };
@@ -378,7 +387,7 @@ async function initTfjs(be) {
   return { name: 'TF.js BlazePose ' + be, detect: async v => {
     const poses = await det.estimatePoses(v, { flipHorizontal: false });
     if (!poses.length || !poses[0].keypoints3D) return null;
-    const W = v.videoWidth, H = v.videoHeight, p = poses[0];
+    const W = v.videoWidth || v.width, H = v.videoHeight || v.height, p = poses[0];
     return {
       img: p.keypoints.map(k => ({ x: k.x / W, y: k.y / H, visibility: k.score })),
       world: p.keypoints3D.map(k => ({ x: k.x, y: k.y, z: k.z, visibility: k.score }))
@@ -425,18 +434,22 @@ function setButtons() {
   const has = frames.length > 0;
   recBtn.textContent = recording ? '⏹ Stop' : '⏺ Record';
   recBtn.classList.toggle('rec', recording);
-  recBtn.disabled = !engine || mode !== 'live';
-  playBtn.disabled = !has || recording;
+  recBtn.disabled = !engine || mode !== 'live' || importing;
+  playBtn.disabled = !has || recording || importing;
   playBtn.textContent = (mode === 'play' && playing) ? '⏸ Pause' : '▶ Play';
-  liveBtn.disabled = mode === 'live' || recording;
-  saveBtn.disabled = !has || recording;
-  seek.disabled = !has || recording;
+  liveBtn.disabled = mode === 'live' || recording || importing;
+  saveBtn.disabled = !has || recording || importing;
+  seek.disabled = !has || recording || importing;
+  $('vidFile').disabled = recording || importing;
+  $('impLabel').style.opacity = (recording || importing) ? 0.4 : 1;
+  $('cancelBtn').style.display = importing ? 'inline-block' : 'none';
   seek.max = Math.max(1, Math.round(duration()));
   $('tdur').textContent = fmt(duration());
-  badge.style.display = (recording || mode === 'play') ? 'block' : 'none';
+  badge.style.display = (recording || importing || mode === 'play') ? 'block' : 'none';
   badge.classList.toggle('play', mode === 'play');
 }
 recBtn.onclick = () => {
+  if (importing) return;
   if (recording) { recording = false; setButtons(); statusEl.textContent = '⏹ Record iwarai: ' + fmt(duration()) + ', frames ' + frames.length; return; }
   if (!engine) return;
   frames = []; recStart = performance.now(); recording = true; mode = 'live'; playing = false; havePose = false;
@@ -475,12 +488,101 @@ $('loadFile').onchange = async e => {
   } catch (err) { statusEl.textContent = 'Load error: ' + (err.message || err); }
 };
 
+// ---------- import a video file: extract the motion frame by frame ----------
+const MAX_IMPORT_S = 90, IMPORT_MAX_SIDE = 640;
+let importing = false, cancelImport = false;
+$('cancelBtn').onclick = () => { cancelImport = true; };
+
+function seekTo(v, t) {
+  return new Promise(res => {
+    if (Math.abs(v.currentTime - t) < 0.001) { res(); return; }
+    let done = false, to = null;
+    const fin = () => { if (done) return; done = true; v.removeEventListener('seeked', fin); clearTimeout(to); res(); };
+    to = setTimeout(fin, 3000);
+    v.addEventListener('seeked', fin);
+    v.currentTime = t;
+  });
+}
+
+async function importVideo(file) {
+  if (importing || recording) return;
+  importing = true; cancelImport = false;
+  mode = 'import'; playing = false; havePose = false; liveRoot.base = null;
+  setButtons();
+  let vx = null, url = null;
+  const wasMirrorPip = pip.classList.contains('mirror');
+  try {
+    if (!engine) {
+      statusEl.textContent = 'Pose model load wenawa... tikak welawa yanawa';
+      if (!(await nextEngine())) throw new Error('Pose model load wenne naha: ' + lastEngineErr);
+      infoEl.textContent = engine.name;
+    }
+    url = URL.createObjectURL(file);
+    vx = document.createElement('video');
+    vx.muted = true; vx.playsInline = true; vx.preload = 'auto'; vx.src = url;
+    await new Promise((res, rej) => { vx.onloadeddata = res; vx.onerror = () => rej(new Error('Video eka read karanna ba (format eka Chrome ekata support naha wage)')); });
+    if (!isFinite(vx.duration) || vx.duration <= 0 || !vx.videoWidth) throw new Error('Video eka hariyata read wenne naha');
+    const dur = Math.min(vx.duration, MAX_IMPORT_S);
+    const fps = Number($('impFps').value) || 15, step = 1 / fps;
+    const n = Math.floor(dur * fps) + 1;
+
+    // show the video in the small preview while it is being processed
+    video.style.display = 'none'; pip.classList.remove('mirror'); pip.style.display = 'block';
+    pip.insertBefore(vx, ov);
+    mirrorEl.checked = false;                                   // an imported video is not a mirror view
+    liveRoot.base = null; playRoot.base = null; groundInit = false; rootPos.set(0, 0, 0);
+
+    const sc = Math.min(1, IMPORT_MAX_SIDE / Math.max(vx.videoWidth, vx.videoHeight));
+    const cw = Math.round(vx.videoWidth * sc), ch = Math.round(vx.videoHeight * sc);
+    const cvs = document.createElement('canvas'); cvs.width = cw; cvs.height = ch;
+    const cctx = cvs.getContext('2d');
+    const tsBase = performance.now();
+    frames = []; let missed = 0;
+
+    for (let k = 0; k < n && !cancelImport; k++) {
+      const t = Math.min(k * step, Math.max(0, vx.duration - 0.05));
+      await seekTo(vx, t);
+      await sleep(0);
+      cctx.drawImage(vx, 0, 0, cw, ch);
+      const det = await engine.detect(cvs, tsBase + k * step * 1000);
+      const f = det ? packFrame(det, Math.round(k * step * 1000)) : null;
+      if (f) { frames.push(f); setPose(f.w, f.r, true, liveRoot); drawOverlay(det.img, cvs); }
+      else { missed++; drawOverlay(null, cvs); }
+      const pct = Math.round(100 * (k + 1) / n);
+      statusEl.textContent = '⚙ Video process wenawa: ' + pct + '%   (frames ' + frames.length + (missed ? ', manussek hamba unee naha ' + missed : '') + ')';
+      badge.textContent = '⚙ ' + pct + '%';
+      if (k % 2 === 0) await nextFrame();
+    }
+    if (frames.length < 2) throw new Error('Video eke manussek hamba unee naha. Mulu sharira ma penna video ekak try karanna.');
+    const msg = cancelImport ? 'Cancel kala: ' : '✅ Motion extract una: ';
+    statusEl.textContent = msg + fmt(duration()) + ', frames ' + frames.length + (missed ? ' (hamba nowuna frames ' + missed + ')' : '');
+    mode = 'play'; playPos = 0; playing = true; playLast = performance.now();
+    playRoot.base = frames[0].r.slice(); havePose = false;
+  } catch (e) {
+    statusEl.textContent = 'Video import error: ' + (e.message || e);
+    mode = frames.length ? 'play' : 'live';
+    playing = false; havePose = false;
+    if (mode === 'play') { playPos = 0; playRoot.base = frames[0].r.slice(); }
+  } finally {
+    if (vx && vx.parentNode) vx.parentNode.removeChild(vx);
+    if (vx) { vx.removeAttribute('src'); try { vx.load(); } catch (e) {} }
+    if (url) URL.revokeObjectURL(url);
+    video.style.display = '';
+    pip.classList.toggle('mirror', wasMirrorPip);
+    pip.style.display = previewEl.checked ? 'block' : 'none';
+    drawOverlay(null);
+    importing = false;
+    setButtons();
+  }
+}
+$('vidFile').onchange = e => { const f = e.target.files[0]; e.target.value = ''; if (f) importVideo(f); };
+
 // ---------- detection loop ----------
 let lastVT = -1, errCount = 0, noPose = 0, fpsCount = 0, fpsT = performance.now(), fps = 0;
 const nextFrame = () => new Promise(r => requestAnimationFrame(r));
 
-function drawOverlay(img) {
-  const W = video.videoWidth, H = video.videoHeight;
+function drawOverlay(img, srcEl = video) {
+  const W = srcEl.videoWidth || srcEl.width, H = srcEl.videoHeight || srcEl.height;
   if (!W) return;
   if (ov.width !== W) { ov.width = W; ov.height = H; }
   octx.clearRect(0, 0, W, H);
@@ -494,7 +596,7 @@ function drawOverlay(img) {
 async function detectLoop() {
   while (true) {
     await nextFrame();
-    if (!engine || video.readyState < 2 || !video.videoWidth || video.currentTime === lastVT) continue;
+    if (importing || !engine || video.readyState < 2 || !video.videoWidth || video.currentTime === lastVT) continue;
     lastVT = video.currentTime;
     try {
       const det = await engine.detect(video);
