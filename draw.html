@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="si">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Air Drawing</title>
+<style>
+body{margin:0;padding:12px;background:#0b0f14;color:#e8f6ff;font:16px system-ui,sans-serif;text-align:center}
+#view{position:relative;max-width:480px;margin:auto}
+video{display:block;width:100%;border-radius:16px;transform:scaleX(-1)}
+canvas{position:absolute;inset:0;width:100%;height:100%}
+.row{display:flex;gap:8px;max-width:480px;margin:10px auto}
+button,input{flex:1;height:48px;font:inherit;border:0;border-radius:12px;background:#1c2b36;color:inherit;min-width:0}
+</style>
+</head>
+<body>
+<div id="view"><video id="v" autoplay muted playsinline></video><canvas id="art"></canvas><canvas id="dot"></canvas></div>
+<p id="status">AI එක load වෙනවා…</p>
+<div class="row">
+  <input id="color" type="color" value="#2ee6d6" aria-label="පාට">
+  <button id="clear">🗑 මකන්න</button>
+  <button id="save">💾 Save</button>
+</div>
+<script type="module">
+import {HandLandmarker,FilesetResolver} from 'https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/vision_bundle.mjs';
+const $=id=>document.getElementById(id), v=$('v'), art=$('art'), dot=$('dot');
+const a=art.getContext('2d'), d=dot.getContext('2d');
+let prev=null;
+
+$('clear').onclick=()=>a.clearRect(0,0,art.width,art.height);
+$('save').onclick=()=>{
+  const link=document.createElement('a');
+  link.download='air-drawing.png';link.href=art.toDataURL();link.click();
+};
+
+try{
+  v.srcObject=await navigator.mediaDevices.getUserMedia({video:{facingMode:'user'}});
+  await v.play();
+  art.width=dot.width=v.videoWidth;art.height=dot.height=v.videoHeight;
+  const files=await FilesetResolver.forVisionTasks('https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.14/wasm');
+  const ai=await HandLandmarker.createFromOptions(files,{
+    baseOptions:{modelAssetPath:'https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task'},
+    runningMode:'VIDEO',numHands:1
+  });
+  $('status').textContent='මහපටඟිල්ල + දබරැඟිල්ල එකතු කරලා අඳින්න ✍️';
+  const loop=()=>{
+    const hand=ai.detectForVideo(v,performance.now()).landmarks[0];
+    d.clearRect(0,0,dot.width,dot.height);
+    if(hand){
+      const W=art.width,H=art.height, pt=i=>({x:(1-hand[i].x)*W,y:hand[i].y*H});
+      const thumb=pt(4), tip=pt(8), wrist=pt(0), base=pt(9);
+      // pinch distance relative to hand size, so it works near or far
+      const pinch=Math.hypot(thumb.x-tip.x,thumb.y-tip.y) < Math.hypot(wrist.x-base.x,wrist.y-base.y)*0.35;
+      const p={x:(thumb.x+tip.x)/2,y:(thumb.y+tip.y)/2};
+      if(pinch){
+        a.strokeStyle=$('color').value;a.lineWidth=W/90;a.lineCap='round';
+        const from=prev||p;
+        a.beginPath();a.moveTo(from.x,from.y);a.lineTo(p.x+0.1,p.y);a.stroke();
+        prev=p;
+      }else prev=null;
+      d.strokeStyle=$('color').value;d.lineWidth=3;
+      d.beginPath();d.arc(p.x,p.y,pinch?W/90:W/40,0,7);d.stroke();
+    }else prev=null;
+    requestAnimationFrame(loop);
+  };
+  loop();
+}catch(e){
+  $('status').textContent='වැඩ කළේ නැහැ. Camera permission සහ internet එක බලලා refresh කරන්න.';
+}
+</script>
+</body>
+</html>
